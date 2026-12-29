@@ -1,0 +1,7 @@
+/target
+/vault
+.env
+.env.*
+**/*.rs.bk
+*.md.export
+.DS_Store

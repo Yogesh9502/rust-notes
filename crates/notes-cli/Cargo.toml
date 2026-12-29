@@ -1,0 +1,15 @@
+[package]
+name = "notes-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Command-line client for testing and learning Rust Notes core functionality."
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+notes-core = { path = "../notes-core" }
+rpassword.workspace = true
+uuid.workspace = true
+zeroize.workspace = true

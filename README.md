@@ -1,0 +1,49 @@
+# Rust Notes (Phase 1: Core Engine & CLI)
+
+Account-protected, zero-knowledge, local-first notes engine built in Rust. Designed to power both **Windows** and **Android** via **Tauri v2 + Svelte 5** with lifetime-free cloud sync (**Koofr WebDAV** & **Backblaze B2 S3**).
+
+## Workspace Structure
+
+```text
+rust-notes/
+├── Cargo.toml
+└── crates/
+    ├── notes-core/   # Pure Rust: Account Vault, Argon2id + AES-256-GCM, encrypted store, SQLite FTS5
+    └── notes-cli/    # Small CLI to learn and test notes-core
+```
+
+## Security Model (Account + Salt)
+
+- Every vault is tied to an **account label/email** with an isolated cloud folder prefix: `rust-notes/<account_hash>/`.
+- `vault.meta.json` stores a **random 16-byte Argon2id salt** and an encrypted **key verifier sentinel** (never your password, secret salt, or derived key).
+- Optional extra **secret salt/pepper** is supported at account creation using domain-separated SHA-256 framing before Argon2id.
+- Notes are stored locally and remotely as `<uuid>.rnote` blobs encrypted with **AES-256-GCM** and a fresh random 12-byte nonce per write.
+- Full-text search runs on an **in-memory SQLite FTS5 index** rebuilt on unlock so plaintext notes never sit on disk.
+
+## Quick Start
+
+```bash
+# Run all unit tests
+cargo test
+
+# Create an account-protected vault (prompts for passphrase + optional secret salt)
+cargo run -p notes-cli -- init --account "you@example.com"
+
+# Inspect public account metadata (no password needed)
+cargo run -p notes-cli -- info
+
+# Create, list, search, and export notes
+cargo run -p notes-cli -- new --title "My First Note" --body "Learning Rust ownership!" --tags rust,notes
+cargo run -p notes-cli -- list
+cargo run -p notes-cli -- search "ownership"
+cargo run -p notes-cli -- export <NOTE_UUID> ./backup.md
+```
+
+> For quick scripting, you can also pass `NOTES_PASSPHRASE` and `NOTES_USER_SALT` environment variables instead of interactive prompts.
+
+## Device & Cloud Setup
+
+See [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) for step-by-step instructions covering:
+- GitHub repo setup
+- Windows PC setup (and when to install Android tools)
+- Creating lifetime-free, no-card **Koofr (WebDAV)** and **Backblaze B2 (S3)** accounts
