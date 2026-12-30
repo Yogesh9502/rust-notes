@@ -78,9 +78,14 @@ Features included:
 - **Cloud Settings**: Switch between **Koofr (WebDAV)** and **Backblaze B2 (S3)** with one-click sync
 - **Mobile-ready layout**: Responsive sidebar/editor + `#[cfg_attr(mobile, tauri::mobile_entry_point)]` ready for Phase 4 Android
 
-## Phase 4 — Android App (.apk) & Automated Builds
+## Phase 4 & 5 — Android App (.apk), Attachments, Mirroring & Automated Builds
 
-See [docs/ANDROID_GUIDE.md](docs/ANDROID_GUIDE.md) for installing the `.apk` on your Android phone and syncing with Windows (no Android Studio needed when downloading from **GitHub Actions → Build Windows & Android**).
+- **Encrypted Attachments** (`.rbin`, max 5 MB) with inline image preview and cloud sync
+- **Mirror to Both Clouds** (Koofr WebDAV + Backblaze B2 S3 in one click)
+- **Passphrase / Salt Rotation** with atomic re-encryption and `key_version` sync protection
+- **Cached GitHub Actions CI** (`Swatinem/rust-cache@v2` + Gradle cache + `concurrency` cancel-in-progress)
+
+See [docs/ANDROID_GUIDE.md](docs/ANDROID_GUIDE.md) for installing the `.apk` on your Android phone and [docs/PHASE_6_NOTES.md](docs/PHASE_6_NOTES.md) for planned future ideas.
 
 ## Device & Cloud Setup
 

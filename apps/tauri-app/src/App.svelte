@@ -5,10 +5,12 @@
   import CloudModal from "./lib/CloudModal.svelte";
   import Icon from "./lib/Icon.svelte";
   import VaultGate from "./lib/VaultGate.svelte";
-  import type { Note, NoteSummary, VaultStatus } from "./lib/types";
+  import type { AttachmentMeta, Note, NoteSummary, VaultStatus } from "./lib/types";
 
   type EditorMode = "edit" | "split" | "preview";
   type SidebarTab = "notes" | "trash";
+
+  const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 
   let theme = $state<"light" | "dark">(
     typeof localStorage !== "undefined" && localStorage.getItem("rust-notes-theme") === "dark"
@@ -25,6 +27,9 @@
   let status = $state<VaultStatus | null>(null);
   let notes = $state<NoteSummary[]>([]);
   let trash = $state<NoteSummary[]>([]);
+  let attachments = $state<AttachmentMeta[]>([]);
+  let attachmentDataUrls = $state<Record<string, string>>({});
+
   let sidebarTab = $state<SidebarTab>("notes");
   let activeTag = $state<string | null>(null);
   let searchQuery = $state("");
@@ -35,6 +40,7 @@
   let tagInput = $state("");
   let draftBody = $state("");
   let textareaEl = $state<HTMLTextAreaElement | undefined>(undefined);
+  let fileInputEl = $state<HTMLInputElement | undefined>(undefined);
   let editorMode = $state<EditorMode>(
     typeof window !== "undefined" && window.innerWidth <= 780 ? "edit" : "split",
   );
@@ -117,12 +123,33 @@
     };
   });
 
+  // Lazily decrypt referenced `rattach://<uuid>` images for inline Markdown preview.
+  $effect(() => {
+    const ids = extractAttachmentIds(draftBody);
+    for (const id of ids) {
+      if (!attachmentDataUrls[id]) {
+        const meta = attachments.find((a) => a.id === id);
+        if (meta && meta.mime_type.startsWith("image/")) {
+          void api
+            .loadAttachment(id)
+            .then((payload) => {
+              attachmentDataUrls = {
+                ...attachmentDataUrls,
+                [id]: `data:${payload.meta.mime_type};base64,${payload.data_b64}`,
+              };
+            })
+            .catch(() => {});
+        }
+      }
+    }
+  });
+
   function showToast(message: string, isError = false) {
     toast = { message, isError };
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast = null;
-    }, isError ? 4500 : 2800);
+    }, isError ? 4500 : 3200);
   }
 
   async function init() {
@@ -167,6 +194,8 @@
     activeNote = null;
     notes = [];
     trash = [];
+    attachments = [];
+    attachmentDataUrls = {};
     sidebarTab = "notes";
     searchQuery = "";
     activeTag = null;
@@ -175,12 +204,19 @@
   }
 
   async function refreshNotes() {
-    const [activeList, trashList] = await Promise.all([
+    const [activeList, trashList, attList] = await Promise.all([
       searchQuery.trim() ? api.searchNotes(searchQuery) : api.listNotes(),
       api.listTrash(),
+      api.listAttachments(),
     ]);
     notes = activeList;
     trash = trashList;
+    attachments = attList;
+  }
+
+  function extractAttachmentIds(text: string): string[] {
+    const matches = text.match(/rattach:\/\/([0-9a-f-]{36})/gi) ?? [];
+    return [...new Set(matches.map((m) => m.slice("rattach://".length)))];
   }
 
   let allTags = $derived.by(() => {
@@ -198,9 +234,20 @@
   let pinnedNotes = $derived(filteredNotes.filter((n) => n.pinned));
   let regularNotes = $derived(filteredNotes.filter((n) => !n.pinned));
 
+  let noteAttachments = $derived.by(() => {
+    const ids = new Set(extractAttachmentIds(draftBody));
+    return attachments.filter((a) => ids.has(a.id));
+  });
+
   let renderedHtml = $derived.by(() => {
-    const raw = marked.parse(draftBody || "", { async: false }) as string;
-    return DOMPurify.sanitize(raw);
+    const resolved = (draftBody || "").replace(
+      /rattach:\/\/([0-9a-f-]{36})/gi,
+      (full, id: string) => attachmentDataUrls[id] || full,
+    );
+    const raw = marked.parse(resolved, { async: false }) as string;
+    return DOMPurify.sanitize(raw, {
+      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|data:image\/)|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+    });
   });
 
   let wordCount = $derived.by(() => {
@@ -394,6 +441,85 @@
     });
   }
 
+  async function onFileSelected(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || !activeNote) return;
+
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      showToast("Attachment exceeds the 5 MB limit.", true);
+      return;
+    }
+
+    try {
+      const buf = await file.arrayBuffer();
+      const b64 = bytesToBase64(new Uint8Array(buf));
+      const mime = file.type || "application/octet-stream";
+      const meta = await api.saveAttachment(file.name, mime, b64);
+      attachments = [meta, ...attachments];
+      if (mime.startsWith("image/")) {
+        attachmentDataUrls = {
+          ...attachmentDataUrls,
+          [meta.id]: `data:${mime};base64,${b64}`,
+        };
+        insertMarkdown(`\n![${meta.filename}](rattach://${meta.id})\n`, "", "");
+      } else {
+        insertMarkdown(`\n[${meta.filename}](rattach://${meta.id})\n`, "", "");
+      }
+      showToast(`Encrypted & attached ${meta.filename}`);
+      scheduleAutoSync();
+    } catch (err) {
+      showToast(`Attach failed: ${String(err)}`, true);
+    }
+  }
+
+  async function downloadAttachment(id: string) {
+    try {
+      const payload = await api.loadAttachment(id);
+      const bin = atob(payload.data_b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const blob = new Blob([bytes], { type: payload.meta.mime_type });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = payload.meta.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  }
+
+  async function removeAttachment(meta: AttachmentMeta) {
+    await api.deleteAttachment(meta.id);
+    attachments = attachments.filter((a) => a.id !== meta.id);
+    const { [meta.id]: _, ...rest } = attachmentDataUrls;
+    attachmentDataUrls = rest;
+    draftBody = draftBody.replace(
+      new RegExp(`!?\\[[^\\]]*\\]\\(rattach://${meta.id}\\)\\n?`, "gi"),
+      "",
+    );
+    scheduleSave();
+    showToast(`Removed ${meta.filename}`);
+  }
+
+  function bytesToBase64(bytes: Uint8Array): string {
+    let binary = "";
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(binary);
+  }
+
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
   async function handleExport() {
     if (!activeNote) return;
     await flushSave();
@@ -433,6 +559,9 @@
       const parts = [
         `↑${report.uploaded}`,
         `↓${report.downloaded}`,
+        report.attachments_uploaded + report.attachments_downloaded > 0
+          ? `files ↑${report.attachments_uploaded} ↓${report.attachments_downloaded}`
+          : null,
         report.conflicts > 0 ? `${report.conflicts} conflict(s)` : null,
       ].filter(Boolean);
       showToast(`Synced with ${report.provider} · ${parts.join(" · ")}`);
@@ -666,7 +795,7 @@
           </div>
           <h2>Select or create a note</h2>
           <p>
-            Every note is encrypted locally with Argon2id + AES-256-GCM before touching disk or your Koofr / Backblaze B2 cloud.
+            Every note and attachment is encrypted locally with Argon2id + AES-256-GCM before touching disk or your Koofr / Backblaze B2 cloud.
           </p>
           <button type="button" class="btn btn-primary" onclick={createNewNote}>
             <Icon name="plus" size={15} />
@@ -792,6 +921,22 @@
             <button type="button" class="fmt-btn" title="Quote" onclick={() => insertMarkdown("> ", "", "Quote")}>Quote</button>
             <button type="button" class="fmt-btn" title="Inline code" onclick={() => insertMarkdown("`", "`", "code")}>Code</button>
             <button type="button" class="fmt-btn" title="Link" onclick={() => insertMarkdown("[", "](https://)", "label")}>Link</button>
+            <button
+              type="button"
+              class="fmt-btn"
+              title="Attach encrypted image or file (max 5 MB)"
+              style="display:inline-flex;align-items:center;gap:4px;"
+              onclick={() => fileInputEl?.click()}
+            >
+              <Icon name="paperclip" size={13} />
+              Attach
+            </button>
+            <input
+              bind:this={fileInputEl}
+              type="file"
+              style="display:none;"
+              onchange={onFileSelected}
+            />
           </div>
         {/if}
 
@@ -820,6 +965,23 @@
           {/if}
         </div>
 
+        {#if noteAttachments.length > 0}
+          <div class="attachments-bar" aria-label="Encrypted attachments">
+            {#each noteAttachments as att (att.id)}
+              <span class="att-chip">
+                <Icon name="paperclip" size={12} />
+                <span>{att.filename} ({formatBytes(att.size_bytes)})</span>
+                <button type="button" title="Download" aria-label={`Download ${att.filename}`} onclick={() => downloadAttachment(att.id)}>
+                  <Icon name="download" size={12} />
+                </button>
+                <button type="button" title="Remove" aria-label={`Remove ${att.filename}`} onclick={() => removeAttachment(att)}>
+                  <Icon name="x" size={12} />
+                </button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+
         <footer class="editor-statusbar">
           <span>{wordCount} {wordCount === 1 ? "word" : "words"} · {draftBody.length} chars · {readTimeLabel}</span>
           <span class="statusbar-right">
@@ -834,9 +996,15 @@
   {#if showCloudModal}
     <CloudModal
       cloudPrefix={status.cloud_prefix}
+      hasUserSalt={status.has_user_salt}
+      keyVersion={status.key_version}
       {autoLockMinutes}
       onClose={() => (showCloudModal = false)}
       onToast={showToast}
+      onMirrored={() => void refreshNotes()}
+      onRotated={(next) => {
+        status = next;
+      }}
       onSaved={(saved, mins) => {
         activeProvider = saved.active_provider;
         autoSyncOnUnlock = saved.auto_sync_on_unlock;

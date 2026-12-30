@@ -1,19 +1,27 @@
 <script lang="ts">
   import { api } from "./api";
   import Icon from "./Icon.svelte";
-  import { defaultCloudSettings, type CloudSettings } from "./types";
+  import { defaultCloudSettings, type CloudSettings, type VaultStatus } from "./types";
 
   let {
     cloudPrefix,
+    hasUserSalt,
+    keyVersion,
     autoLockMinutes,
     onClose,
     onSaved,
+    onRotated,
+    onMirrored,
     onToast,
   }: {
     cloudPrefix: string | null;
+    hasUserSalt: boolean;
+    keyVersion: number;
     autoLockMinutes: number;
     onClose: () => void;
     onSaved: (settings: CloudSettings, autoLockMins: number) => void;
+    onRotated: (nextStatus: VaultStatus) => void;
+    onMirrored: () => void;
     onToast: (message: string, isError?: boolean) => void;
   } = $props();
 
@@ -21,8 +29,17 @@
   let localAutoLock = $state(0);
   let loading = $state(true);
   let saving = $state(false);
+  let mirroring = $state(false);
   let error = $state("");
   let copied = $state(false);
+
+  // Passphrase / salt rotation state
+  let showRotate = $state(false);
+  let rotating = $state(false);
+  let curPass = $state("");
+  let curSalt = $state("");
+  let newPass = $state("");
+  let newSalt = $state("");
 
   $effect(() => {
     localAutoLock = autoLockMinutes;
@@ -54,6 +71,53 @@
       error = String(err);
     } finally {
       saving = false;
+    }
+  }
+
+  async function runMirror() {
+    mirroring = true;
+    error = "";
+    try {
+      await api.saveCloudSettings(settings);
+      onSaved(settings, localAutoLock);
+      const [r1, r2] = await api.mirrorClouds();
+      onMirrored();
+      onToast(
+        `Mirrored · Koofr (↑${r1.uploaded + r1.attachments_uploaded} ↓${r1.downloaded + r1.attachments_downloaded}) & B2 (↑${r2.uploaded + r2.attachments_uploaded} ↓${r2.downloaded + r2.attachments_downloaded})`,
+      );
+      onClose();
+    } catch (err) {
+      error = String(err);
+    } finally {
+      mirroring = false;
+    }
+  }
+
+  async function runRotation() {
+    if (newPass.length < 8) {
+      error = "New passphrase must be at least 8 characters.";
+      return;
+    }
+    rotating = true;
+    error = "";
+    try {
+      const next = await api.rotateCredentials(
+        curPass,
+        hasUserSalt ? curSalt : undefined,
+        newPass,
+        newSalt || undefined,
+      );
+      curPass = "";
+      curSalt = "";
+      newPass = "";
+      newSalt = "";
+      showRotate = false;
+      onRotated(next);
+      onToast("Passphrase rotated! Click Sync now to update your cloud vault.");
+    } catch (err) {
+      error = String(err);
+    } finally {
+      rotating = false;
     }
   }
 
@@ -99,7 +163,7 @@
 
     {#if cloudPrefix}
       <div class="meta-box">
-        <span>Isolated encrypted folder prefix in your cloud:</span>
+        <span>Isolated encrypted folder prefix (key v{keyVersion}):</span>
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;">
           <span class="mono" style="color:var(--ink-primary);">{cloudPrefix}</span>
           <button type="button" class="btn btn-ghost" onclick={copyPrefix}>
@@ -221,11 +285,59 @@
               <option value={30}>30 min</option>
             </select>
           </div>
+
+          <hr class="section-divider" />
+
+          <button type="button" class="btn btn-secondary" disabled={mirroring} onclick={runMirror}>
+            <Icon name="sync" size={14} className={mirroring ? "spin" : ""} />
+            {mirroring ? "Mirroring both clouds…" : "Mirror to Both Clouds (Koofr + B2)"}
+          </button>
+
+          <hr class="section-divider" />
+
+          <button
+            type="button"
+            class="collapse-btn"
+            onclick={() => (showRotate = !showRotate)}
+          >
+            <Icon name="key" size={14} />
+            <span>{showRotate ? "Hide passphrase rotation" : "Change passphrase or secret salt"}</span>
+          </button>
+
+          {#if showRotate}
+            <div class="form-stack" style="margin-top:4px;gap:9px;">
+              <div class="field-row">
+                <div class="field">
+                  <label for="rot-cur-pass">Current passphrase</label>
+                  <input id="rot-cur-pass" class="input" type="password" bind:value={curPass} />
+                </div>
+                {#if hasUserSalt}
+                  <div class="field">
+                    <label for="rot-cur-salt">Current salt</label>
+                    <input id="rot-cur-salt" class="input" type="password" bind:value={curSalt} />
+                  </div>
+                {/if}
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <label for="rot-new-pass">New passphrase (8+ chars)</label>
+                  <input id="rot-new-pass" class="input" type="password" bind:value={newPass} />
+                </div>
+                <div class="field">
+                  <label for="rot-new-salt">New secret salt (opt.)</label>
+                  <input id="rot-new-salt" class="input" type="password" placeholder="Optional" bind:value={newSalt} />
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary" disabled={rotating} onclick={runRotation}>
+                {rotating ? "Re-encrypting vault…" : "Rotate Key & Re-Encrypt Vault"}
+              </button>
+            </div>
+          {/if}
         </div>
 
         <div class="alert alert-info">
           <Icon name="shield" size={16} />
-          <span>Notes are encrypted locally with <strong>Argon2id + AES-256-GCM</strong> before upload. Credentials stay only on this device.</span>
+          <span>Notes & attachments are encrypted locally with <strong>Argon2id + AES-256-GCM</strong>. Credentials stay only on this device.</span>
         </div>
 
         <div class="modal-actions">

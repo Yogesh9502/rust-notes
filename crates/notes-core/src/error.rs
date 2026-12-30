@@ -60,6 +60,18 @@ pub enum NotesError {
 
     #[error("HTTP error: {0}")]
     Http(#[from] reqwest::Error),
+
+    #[error("attachment not found: {0}")]
+    AttachmentNotFound(Uuid),
+
+    #[error("attachment exceeds maximum size of {max_mb} MB")]
+    AttachmentTooLarge { max_mb: usize },
+
+    #[error("remote vault passphrase was rotated (key v{remote_version} > local v{local_version}); sign in again with the new passphrase")]
+    RemoteKeyRotated {
+        local_version: u32,
+        remote_version: u32,
+    },
 }
 
 pub type Result<T> = std::result::Result<T, NotesError>;

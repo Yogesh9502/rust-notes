@@ -6,6 +6,20 @@ export interface VaultStatus {
   account_id: string | null;
   cloud_prefix: string | null;
   has_user_salt: boolean;
+  key_version: number;
+}
+
+export interface AttachmentMeta {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface AttachmentPayload {
+  meta: AttachmentMeta;
+  data_b64: string;
 }
 
 export interface Note {
@@ -57,6 +71,8 @@ export interface SyncReport {
   downloaded: number;
   conflicts: number;
   unchanged: number;
+  attachments_uploaded: number;
+  attachments_downloaded: number;
   meta_uploaded: boolean;
 }
 

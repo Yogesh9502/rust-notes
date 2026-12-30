@@ -41,6 +41,9 @@ pub struct VaultMeta {
     pub has_user_salt: bool,
     /// Encrypted `VERIFIER_SENTINEL` proving the passphrase (+ optional salt) matches.
     pub verifier_b64: String,
+    /// Monotonically incremented whenever the vault passphrase or secret salt is rotated.
+    #[serde(default)]
+    pub key_version: u32,
 }
 
 impl VaultMeta {
@@ -104,6 +107,7 @@ impl VaultAccount {
         }
 
         fs::create_dir_all(dir.join("notes"))?;
+        fs::create_dir_all(dir.join("attachments"))?;
 
         let salt = generate_salt();
         let key = derive_key(passphrase, &salt, user_salt, kdf_params)?;
@@ -119,6 +123,7 @@ impl VaultAccount {
             kdf_params,
             has_user_salt: user_salt.is_some_and(|s| !s.is_empty()),
             verifier_b64: BASE64.encode(verifier),
+            key_version: 0,
         };
 
         let meta_json = serde_json::to_string_pretty(&meta)?;
@@ -190,6 +195,55 @@ impl VaultAccount {
         }
         let raw = fs::read_to_string(meta_path)?;
         Ok(serde_json::from_str(&raw)?)
+    }
+
+    /// Verifies that the supplied passphrase (+ optional user salt) matches this vault.
+    pub fn verify_current_credentials(
+        &self,
+        passphrase: &str,
+        user_salt: Option<&str>,
+    ) -> Result<()> {
+        let salt = self.meta.decode_salt()?;
+        let verifier = BASE64.decode(&self.meta.verifier_b64)?;
+        let candidate = derive_key(passphrase, &salt, user_salt, self.meta.kdf_params)?;
+        let check = decrypt_with_key(&verifier, &candidate)?;
+        if check.as_slice() != VERIFIER_SENTINEL {
+            return Err(NotesError::InvalidCredentials);
+        }
+        Ok(())
+    }
+
+    /// Generates a new random salt, derives a new `MasterKey`, and builds the updated `VaultMeta`
+    /// without modifying disk until the caller finishes re-encrypting notes and attachments.
+    pub(crate) fn prepare_rotation(
+        &self,
+        new_passphrase: &str,
+        new_user_salt: Option<&str>,
+    ) -> Result<(VaultMeta, MasterKey)> {
+        if new_passphrase.chars().count() < MIN_PASSPHRASE_LEN {
+            return Err(NotesError::WeakPassphrase);
+        }
+        let new_salt = generate_salt();
+        let new_key = derive_key(new_passphrase, &new_salt, new_user_salt, self.meta.kdf_params)?;
+        let new_verifier = encrypt_with_key(VERIFIER_SENTINEL, &new_key)?;
+
+        let mut next_meta = self.meta.clone();
+        next_meta.kdf_salt_b64 = BASE64.encode(new_salt);
+        next_meta.has_user_salt = new_user_salt.is_some_and(|s| !s.is_empty());
+        next_meta.verifier_b64 = BASE64.encode(new_verifier);
+        next_meta.key_version = self.meta.key_version.saturating_add(1);
+        Ok((next_meta, new_key))
+    }
+
+    /// Atomically persists the rotated `vault.meta.json` and replaces the in-memory `MasterKey`.
+    pub(crate) fn commit_rotation(&mut self, next_meta: VaultMeta, new_key: MasterKey) -> Result<()> {
+        let meta_path = self.dir.join(VAULT_META_FILE);
+        let tmp_path = self.dir.join(format!("{}.{}.tmp", VAULT_META_FILE, Uuid::new_v4()));
+        fs::write(&tmp_path, serde_json::to_string_pretty(&next_meta)?)?;
+        fs::rename(&tmp_path, &meta_path)?;
+        self.meta = next_meta;
+        self.key = new_key;
+        Ok(())
     }
 
     /// Provides crate-internal access to the unlocked master key.

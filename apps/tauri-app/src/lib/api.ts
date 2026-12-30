@@ -1,5 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { CloudSettings, Note, NoteSummary, SyncReport, VaultStatus } from "./types";
+import type {
+  AttachmentMeta,
+  AttachmentPayload,
+  CloudSettings,
+  Note,
+  NoteSummary,
+  SyncReport,
+  VaultStatus,
+} from "./types";
 
 export const api = {
   vaultStatus: () => invoke<VaultStatus>("vault_status"),
@@ -65,6 +73,29 @@ export const api = {
 
   exportAllMarkdown: () => invoke<string>("export_all_markdown"),
 
+  saveAttachment: (filename: string, mimeType: string, dataB64: string) =>
+    invoke<AttachmentMeta>("save_attachment", { filename, mimeType, dataB64 }),
+
+  loadAttachment: (id: string) =>
+    invoke<AttachmentPayload>("load_attachment", { id }),
+
+  listAttachments: () => invoke<AttachmentMeta[]>("list_attachments"),
+
+  deleteAttachment: (id: string) => invoke<void>("delete_attachment", { id }),
+
+  rotateCredentials: (
+    currentPassphrase: string,
+    currentUserSalt: string | undefined,
+    newPassphrase: string,
+    newUserSalt: string | undefined,
+  ) =>
+    invoke<VaultStatus>("rotate_credentials", {
+      currentPassphrase,
+      currentUserSalt: currentUserSalt?.trim() || null,
+      newPassphrase,
+      newUserSalt: newUserSalt?.trim() || null,
+    }),
+
   getCloudSettings: () => invoke<CloudSettings>("get_cloud_settings"),
 
   saveCloudSettings: (settings: CloudSettings) =>
@@ -72,4 +103,6 @@ export const api = {
 
   syncNow: (provider?: "koofr" | "b2") =>
     invoke<SyncReport>("sync_now", { provider: provider ?? null }),
+
+  mirrorClouds: () => invoke<[SyncReport, SyncReport]>("mirror_clouds"),
 };

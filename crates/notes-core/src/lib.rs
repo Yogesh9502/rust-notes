@@ -3,6 +3,7 @@
 //! Keeps all business logic independent from the CLI, Windows desktop shell (Tauri v2),
 //! and Android app so every platform shares identical storage, encryption, and sync behavior.
 
+pub mod attachments;
 pub mod crypto;
 pub mod error;
 pub mod index;
@@ -14,25 +15,28 @@ pub mod vault;
 use std::path::Path;
 
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 pub use crate::{
+    attachments::{AttachmentMeta, AttachmentStore, MAX_ATTACHMENT_BYTES},
     crypto::KdfParams,
     error::{NotesError, Result},
     index::SearchIndex,
     model::{normalize_tags, Note, NoteSummary},
     store::NoteStore,
     sync::{
-        clone_vault_from_cloud, sync_vault, CloudSync, RemoteObject, S3Config, S3Sync, SyncReport,
-        WebDavConfig, WebDavSync,
+        clone_vault_from_cloud, mirror_vault, sync_vault, CloudSync, RemoteObject, S3Config,
+        S3Sync, SyncReport, WebDavConfig, WebDavSync,
     },
     vault::{VaultAccount, VaultMeta},
 };
 
 /// High-level unlocked session combining an account vault, encrypted store,
-/// and ephemeral in-memory FTS5 search index.
+/// encrypted attachment store, and ephemeral in-memory FTS5 search index.
 pub struct VaultSession {
     pub(crate) account: VaultAccount,
     pub(crate) store: NoteStore,
+    pub(crate) attachments: AttachmentStore,
     pub(crate) index: SearchIndex,
 }
 
@@ -46,10 +50,12 @@ impl VaultSession {
     ) -> Result<Self> {
         let account = VaultAccount::create(&vault_dir, account_label, passphrase, user_salt)?;
         let store = NoteStore::new(&account.dir)?;
+        let attachments = AttachmentStore::new(&account.dir)?;
         let index = SearchIndex::in_memory()?;
         Ok(Self {
             account,
             store,
+            attachments,
             index,
         })
     }
@@ -62,12 +68,14 @@ impl VaultSession {
     ) -> Result<Self> {
         let account = VaultAccount::unlock(&vault_dir, passphrase, user_salt)?;
         let store = NoteStore::new(&account.dir)?;
+        let attachments = AttachmentStore::new(&account.dir)?;
         let notes = store.load_all(account.master_key(), false)?;
         let mut index = SearchIndex::in_memory()?;
         index.rebuild(&notes)?;
         Ok(Self {
             account,
             store,
+            attachments,
             index,
         })
     }
@@ -176,6 +184,80 @@ impl VaultSession {
         notes.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.updated_at.cmp(&a.updated_at)));
         let sections: Vec<String> = notes.iter().map(Note::to_markdown).collect();
         Ok(sections.join("\n\n<!-- note separator -->\n\n"))
+    }
+
+    /// Encrypts and saves an image or file attachment locally (max 5 MiB).
+    pub fn save_attachment(
+        &self,
+        filename: &str,
+        mime_type: &str,
+        bytes: &[u8],
+    ) -> Result<AttachmentMeta> {
+        self.attachments
+            .save(filename, mime_type, bytes, self.account.master_key())
+    }
+
+    /// Loads and decrypts an attachment by UUID.
+    pub fn load_attachment(&self, id: Uuid) -> Result<(AttachmentMeta, Zeroizing<Vec<u8>>)> {
+        self.attachments.load(id, self.account.master_key())
+    }
+
+    /// Lists metadata for all local encrypted attachments.
+    pub fn list_attachments(&self) -> Result<Vec<AttachmentMeta>> {
+        self.attachments.list_meta(self.account.master_key())
+    }
+
+    /// Deletes a local encrypted attachment by UUID.
+    pub fn delete_attachment(&self, id: Uuid) -> Result<()> {
+        self.attachments.delete(id)
+    }
+
+    /// Safely rotates the vault passphrase (and optional secret salt/pepper).
+    ///
+    /// Verifies current credentials first, re-encrypts every note (including Trash tombstones)
+    /// and every attachment in memory before writing atomically to disk, and increments
+    /// `vault.meta.json`'s `key_version` so the next cloud sync pushes all rotated blobs.
+    pub fn rotate_credentials(
+        &mut self,
+        current_passphrase: &str,
+        current_user_salt: Option<&str>,
+        new_passphrase: &str,
+        new_user_salt: Option<&str>,
+    ) -> Result<()> {
+        self.account
+            .verify_current_credentials(current_passphrase, current_user_salt)?;
+
+        let (next_meta, new_key) = self
+            .account
+            .prepare_rotation(new_passphrase, new_user_salt)?;
+
+        let old_key = self.account.master_key();
+
+        // Pre-encrypt all notes and attachments in memory so partial failure never corrupts disk.
+        let notes = self.store.load_all(old_key, true)?;
+        let mut reencrypted_notes = Vec::with_capacity(notes.len());
+        for note in notes {
+            let json = serde_json::to_vec(&note)?;
+            let blob = crate::crypto::encrypt_with_key(&json, &new_key)?;
+            reencrypted_notes.push((note.id, blob));
+        }
+
+        let mut reencrypted_attachments = Vec::new();
+        for att_id in self.attachments.list_ids()? {
+            let (meta, bytes) = self.attachments.load(att_id, old_key)?;
+            let blob = crate::attachments::encode_and_encrypt(&meta, &bytes, &new_key)?;
+            reencrypted_attachments.push((att_id, blob));
+        }
+
+        for (id, blob) in reencrypted_notes {
+            self.store.save_raw(id, &blob)?;
+        }
+        for (id, blob) in reencrypted_attachments {
+            self.attachments.save_raw(id, &blob)?;
+        }
+
+        self.account.commit_rotation(next_meta, new_key)?;
+        Ok(())
     }
 }
 

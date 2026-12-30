@@ -12,7 +12,7 @@ use async_trait::async_trait;
 
 use crate::error::Result;
 
-pub use engine::{clone_vault_from_cloud, sync_vault, SyncReport, SyncState};
+pub use engine::{clone_vault_from_cloud, mirror_vault, sync_vault, SyncReport, SyncState};
 pub use s3::{S3Config, S3Sync};
 pub use webdav::{WebDavConfig, WebDavSync};
 

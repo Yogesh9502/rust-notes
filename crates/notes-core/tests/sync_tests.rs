@@ -177,3 +177,84 @@ async fn rejects_mismatched_account_in_same_prefix() {
     let err = sync_vault(&mut acc_b, &cloud).await.unwrap_err();
     assert!(matches!(err, NotesError::AccountMismatch { .. }));
 }
+
+#[tokio::test]
+async fn attachments_mirror_and_key_rotation() {
+    let primary = MockCloud::default();
+    let backup = MockCloud::default();
+    let dir_a = tempdir().unwrap();
+    let dir_b = tempdir().unwrap();
+
+    let mut dev_a =
+        VaultSession::create(dir_a.path(), "mirror@example.com", "old-pass-123", None).unwrap();
+    let note = dev_a
+        .create_note("With File", "See encrypted attachment.", vec!["files".into()])
+        .unwrap();
+    let att = dev_a
+        .save_attachment("secret-diagram.png", "image/png", b"\x89PNG-fake-bytes")
+        .unwrap();
+
+    // Ensure attachment bytes on disk don't expose filename or content.
+    let raw_att = std::fs::read(dir_a.path().join("attachments").join(format!("{}.rbin", att.id))).unwrap();
+    assert!(!String::from_utf8_lossy(&raw_att).contains("secret-diagram"));
+    assert!(!String::from_utf8_lossy(&raw_att).contains("PNG-fake-bytes"));
+
+    // Mirror to both primary (Koofr) and backup (Backblaze B2) in one call.
+    let (r1, r2) = notes_core::mirror_vault(&mut dev_a, &primary, &backup).await.unwrap();
+    assert_eq!(r1.uploaded, 1);
+    assert_eq!(r1.attachments_uploaded, 1);
+    assert_eq!(r2.uploaded, 1);
+    assert_eq!(r2.attachments_uploaded, 1);
+
+    // Second device clones from backup cloud and gets BOTH the note AND encrypted attachment!
+    let (mut dev_b, rb) =
+        clone_vault_from_cloud(&backup, dir_b.path(), "mirror@example.com", "old-pass-123", None)
+            .await
+            .unwrap();
+    assert_eq!(rb.downloaded, 1);
+    assert_eq!(rb.attachments_downloaded, 1);
+    let (meta_b, bytes_b) = dev_b.load_attachment(att.id).unwrap();
+    assert_eq!(meta_b.filename, "secret-diagram.png");
+    assert_eq!(bytes_b.as_slice(), b"\x89PNG-fake-bytes");
+
+    // Wrong current passphrase refuses rotation.
+    assert!(dev_a
+        .rotate_credentials("wrong-old-pass", None, "new-pass-456", Some("new-salt"))
+        .is_err());
+
+    // Valid rotation re-encrypts note + attachment and bumps key_version.
+    dev_a
+        .rotate_credentials("old-pass-123", None, "new-pass-456", Some("new-salt"))
+        .unwrap();
+    assert_eq!(dev_a.meta().key_version, 1);
+    assert!(dev_a.meta().has_user_salt);
+
+    // Old credentials no longer unlock dev_a locally.
+    assert!(VaultSession::unlock(dir_a.path(), "old-pass-123", None).is_err());
+
+    // Syncing dev_a pushes rotated vault.meta.json + re-encrypted note & attachment.
+    let rot_rep = sync_vault(&mut dev_a, &primary).await.unwrap();
+    assert!(rot_rep.meta_uploaded);
+    assert_eq!(rot_rep.uploaded, 1);
+    assert_eq!(rot_rep.attachments_uploaded, 1);
+
+    // Stale dev_b sees RemoteKeyRotated error instead of corrupting data.
+    let err = sync_vault(&mut dev_b, &primary).await.unwrap_err();
+    assert!(matches!(err, NotesError::RemoteKeyRotated { .. }));
+
+    // Fresh device unlocks from rotated primary cloud with new passphrase + salt!
+    let dir_c = tempdir().unwrap();
+    let (dev_c, rc) = clone_vault_from_cloud(
+        &primary,
+        dir_c.path(),
+        "mirror@example.com",
+        "new-pass-456",
+        Some("new-salt"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rc.downloaded, 1);
+    assert_eq!(rc.attachments_downloaded, 1);
+    assert_eq!(dev_c.get_note(note.id).unwrap().title, "With File");
+    assert_eq!(dev_c.load_attachment(att.id).unwrap().1.as_slice(), b"\x89PNG-fake-bytes");
+}

@@ -1,8 +1,9 @@
 use std::{fs, path::PathBuf};
 
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use notes_core::{
-    clone_vault_from_cloud, sync_vault, CloudSync, Note, NoteSummary, S3Config, S3Sync,
-    VaultAccount, VaultSession, WebDavConfig, WebDavSync,
+    clone_vault_from_cloud, mirror_vault, sync_vault, AttachmentMeta, CloudSync, Note, NoteSummary,
+    S3Config, S3Sync, SyncReport, VaultAccount, VaultSession, WebDavConfig, WebDavSync,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -31,6 +32,13 @@ pub struct VaultStatusDto {
     pub account_id: Option<String>,
     pub cloud_prefix: Option<String>,
     pub has_user_salt: bool,
+    pub key_version: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AttachmentPayloadDto {
+    pub meta: AttachmentMeta,
+    pub data_b64: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -102,7 +110,24 @@ pub struct SyncReportDto {
     pub downloaded: usize,
     pub conflicts: usize,
     pub unchanged: usize,
+    pub attachments_uploaded: usize,
+    pub attachments_downloaded: usize,
     pub meta_uploaded: bool,
+}
+
+impl From<SyncReport> for SyncReportDto {
+    fn from(r: SyncReport) -> Self {
+        Self {
+            provider: r.provider,
+            uploaded: r.uploaded,
+            downloaded: r.downloaded,
+            conflicts: r.conflicts,
+            unchanged: r.unchanged,
+            attachments_uploaded: r.attachments_uploaded,
+            attachments_downloaded: r.attachments_downloaded,
+            meta_uploaded: r.meta_uploaded,
+        }
+    }
 }
 
 fn err_str(e: impl std::fmt::Display) -> String {
@@ -185,6 +210,7 @@ fn build_status(vault_dir: &PathBuf, unlocked: bool) -> VaultStatusDto {
                 account_id: Some(meta.account_id.to_string()),
                 cloud_prefix: Some(cloud_prefix),
                 has_user_salt: meta.has_user_salt,
+                key_version: meta.key_version,
             }
         }
         Err(_) => VaultStatusDto {
@@ -195,6 +221,7 @@ fn build_status(vault_dir: &PathBuf, unlocked: bool) -> VaultStatusDto {
             account_id: None,
             cloud_prefix: None,
             has_user_salt: false,
+            key_version: 0,
         },
     }
 }
@@ -270,17 +297,7 @@ async fn login_from_cloud(
     write_settings(&state.settings_path, &settings)?;
     *state.session.lock().await = Some(session);
 
-    Ok((
-        build_status(&state.vault_dir, true),
-        SyncReportDto {
-            provider: report.provider,
-            uploaded: report.uploaded,
-            downloaded: report.downloaded,
-            conflicts: report.conflicts,
-            unchanged: report.unchanged,
-            meta_uploaded: report.meta_uploaded,
-        },
-    ))
+    Ok((build_status(&state.vault_dir, true), SyncReportDto::from(report)))
 }
 
 #[tauri::command]
@@ -405,6 +422,79 @@ async fn save_cloud_settings(
 }
 
 #[tauri::command]
+async fn save_attachment(
+    state: State<'_, AppState>,
+    filename: String,
+    mime_type: String,
+    data_b64: String,
+) -> Result<AttachmentMeta, String> {
+    let bytes = Zeroizing::new(BASE64.decode(data_b64.trim()).map_err(err_str)?);
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session
+        .save_attachment(&filename, &mime_type, &bytes)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+async fn load_attachment(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<AttachmentPayloadDto, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    let (meta, bytes) = session.load_attachment(uuid).map_err(err_str)?;
+    Ok(AttachmentPayloadDto {
+        meta,
+        data_b64: BASE64.encode(bytes.as_slice()),
+    })
+}
+
+#[tauri::command]
+async fn list_attachments(state: State<'_, AppState>) -> Result<Vec<AttachmentMeta>, String> {
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session.list_attachments().map_err(err_str)
+}
+
+#[tauri::command]
+async fn delete_attachment(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session.delete_attachment(uuid).map_err(err_str)
+}
+
+#[tauri::command]
+async fn rotate_credentials(
+    state: State<'_, AppState>,
+    current_passphrase: String,
+    current_user_salt: Option<String>,
+    new_passphrase: String,
+    new_user_salt: Option<String>,
+) -> Result<VaultStatusDto, String> {
+    let cur_pass = Zeroizing::new(current_passphrase);
+    let cur_salt = clean_opt(current_user_salt).map(Zeroizing::new);
+    let new_pass = Zeroizing::new(new_passphrase);
+    let new_salt = clean_opt(new_user_salt).map(Zeroizing::new);
+
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session
+        .rotate_credentials(
+            cur_pass.as_str(),
+            cur_salt.as_deref().map(String::as_str),
+            new_pass.as_str(),
+            new_salt.as_deref().map(String::as_str),
+        )
+        .map_err(err_str)?;
+    drop(guard);
+
+    Ok(build_status(&state.vault_dir, true))
+}
+
+#[tauri::command]
 async fn sync_now(
     state: State<'_, AppState>,
     provider: Option<String>,
@@ -416,14 +506,22 @@ async fn sync_now(
     let session = guard.as_mut().ok_or("Vault is locked.")?;
     let report = sync_vault(session, backend.as_ref()).await.map_err(err_str)?;
 
-    Ok(SyncReportDto {
-        provider: report.provider,
-        uploaded: report.uploaded,
-        downloaded: report.downloaded,
-        conflicts: report.conflicts,
-        unchanged: report.unchanged,
-        meta_uploaded: report.meta_uploaded,
-    })
+    Ok(SyncReportDto::from(report))
+}
+
+#[tauri::command]
+async fn mirror_clouds(state: State<'_, AppState>) -> Result<(SyncReportDto, SyncReportDto), String> {
+    let settings = load_settings(&state.settings_path)?;
+    let primary = build_backend(&settings, Some("koofr"))?;
+    let backup = build_backend(&settings, Some("b2"))?;
+
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    let (r1, r2) = mirror_vault(session, primary.as_ref(), backup.as_ref())
+        .await
+        .map_err(err_str)?;
+
+    Ok((SyncReportDto::from(r1), SyncReportDto::from(r2)))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -461,9 +559,15 @@ pub fn run() {
             restore_note,
             export_note_markdown,
             export_all_markdown,
+            save_attachment,
+            load_attachment,
+            list_attachments,
+            delete_attachment,
+            rotate_credentials,
             get_cloud_settings,
             save_cloud_settings,
             sync_now,
+            mirror_clouds,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Rust Notes");

@@ -17,7 +17,9 @@
     | "check"
     | "shield"
     | "tag"
-    | "file";
+    | "file"
+    | "paperclip"
+    | "key";
 
   let {
     name,
@@ -98,5 +100,10 @@
     <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
     <path d="M14 2v4a2 2 0 0 0 2 2h4" />
     <path d="M10 9H8M16 13H8M16 17H8" />
+  {:else if name === "paperclip"}
+    <path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+  {:else if name === "key"}
+    <circle cx="7.5" cy="15.5" r="5.5" />
+    <path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3" />
   {/if}
 </svg>

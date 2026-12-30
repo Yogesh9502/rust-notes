@@ -8,6 +8,7 @@ use chrono::Utc;
 use uuid::Uuid;
 
 use crate::{
+    attachments::{decrypt_and_decode, ENCRYPTED_ATTACHMENT_EXT},
     crypto::decrypt_with_key,
     error::{NotesError, Result},
     model::Note,
@@ -27,6 +28,8 @@ pub struct SyncReport {
     pub downloaded: usize,
     pub conflicts: usize,
     pub unchanged: usize,
+    pub attachments_uploaded: usize,
+    pub attachments_downloaded: usize,
     pub meta_uploaded: bool,
 }
 
@@ -57,7 +60,7 @@ impl SyncState {
 /// Signs into an existing cloud-synced account on a **new device** (Windows / Android).
 ///
 /// Downloads `vault.meta.json`, verifies the passphrase (+ optional user salt/pepper),
-/// creates the local vault directory, and pulls all encrypted `.rnote` files.
+/// creates the local vault directory, and pulls all encrypted `.rnote` and `.rbin` files.
 pub async fn clone_vault_from_cloud(
     backend: &dyn CloudSync,
     vault_dir: impl AsRef<Path>,
@@ -69,11 +72,22 @@ pub async fn clone_vault_from_cloud(
     let meta_bytes = backend.download(&prefix, VAULT_META_FILE).await?;
     let meta: VaultMeta = serde_json::from_slice(&meta_bytes)?;
 
-    // Verifies passphrase + optional salt before writing anything to disk.
     let _account = VaultAccount::from_remote_meta(&vault_dir, meta, passphrase, user_salt)?;
     let mut session = VaultSession::unlock(&vault_dir, passphrase, user_salt)?;
     let report = sync_vault(&mut session, backend).await?;
     Ok((session, report))
+}
+
+/// Mirrors the local unlocked vault to **both** a primary cloud (e.g. Koofr WebDAV)
+/// and a backup cloud (e.g. Backblaze B2 S3) in one call.
+pub async fn mirror_vault(
+    session: &mut VaultSession,
+    primary: &dyn CloudSync,
+    backup: &dyn CloudSync,
+) -> Result<(SyncReport, SyncReport)> {
+    let r1 = sync_vault(session, primary).await?;
+    let r2 = sync_vault(session, backup).await?;
+    Ok((r1, r2))
 }
 
 /// Performs a conflict-safe, zero-knowledge two-way sync between a local unlocked
@@ -87,7 +101,8 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
 
     backend.ensure_prefix(&prefix).await?;
 
-    // 1. Verify or upload `vault.meta.json`.
+    // 1. Verify, upload, or rotate `vault.meta.json`.
+    let mut force_reupload_all = false;
     match backend.download(&prefix, VAULT_META_FILE).await {
         Ok(remote_bytes) => {
             let remote_meta: VaultMeta = serde_json::from_slice(&remote_bytes)?;
@@ -95,6 +110,15 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
                 return Err(NotesError::AccountMismatch {
                     local_id: session.meta().account_id,
                     remote_id: remote_meta.account_id,
+                });
+            }
+            if session.meta().key_version > remote_meta.key_version {
+                // Local passphrase/salt was rotated: push new verifier + re-encrypted blobs.
+                force_reupload_all = true;
+            } else if remote_meta.key_version > session.meta().key_version {
+                return Err(NotesError::RemoteKeyRotated {
+                    local_version: session.meta().key_version,
+                    remote_version: remote_meta.key_version,
                 });
             }
         }
@@ -106,17 +130,43 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
         Err(e) => return Err(e),
     }
 
+    let remote_objects = backend.list(&prefix).await?;
+    let mut state = SyncState::load(&session.account.dir)?;
+    let key = session.account.master_key();
+
+    // If local key rotated, upload all re-encrypted notes & attachments first, then new vault.meta.json.
+    if force_reupload_all {
+        for id in session.store.list_ids()? {
+            let raw = session.store.load_raw(id)?;
+            let note = decrypt_note(&raw, key)?;
+            backend
+                .upload(&prefix, &format!("{id}.{ENCRYPTED_NOTE_EXT}"), raw)
+                .await?;
+            state.hashes.insert(id, note.content_hash);
+            report.uploaded += 1;
+        }
+        for id in session.attachments.list_ids()? {
+            let raw = session.attachments.load_raw(id)?;
+            backend
+                .upload(&prefix, &format!("{id}.{ENCRYPTED_ATTACHMENT_EXT}"), raw)
+                .await?;
+            report.attachments_uploaded += 1;
+        }
+        let meta_bytes = serde_json::to_vec_pretty(session.meta())?;
+        backend.upload(&prefix, VAULT_META_FILE, meta_bytes).await?;
+        report.meta_uploaded = true;
+        state.save(&session.account.dir)?;
+        return Ok(report);
+    }
+
     // 2. Collect local & remote note UUIDs.
     let local_ids: BTreeSet<Uuid> = session.store.list_ids()?.into_iter().collect();
-    let remote_objects = backend.list(&prefix).await?;
     let remote_ids: BTreeSet<Uuid> = remote_objects
         .iter()
-        .filter_map(|obj| parse_note_id(&obj.name))
+        .filter_map(|obj| parse_uuid_with_ext(&obj.name, ENCRYPTED_NOTE_EXT))
         .collect();
 
     let all_ids: BTreeSet<Uuid> = local_ids.union(&remote_ids).copied().collect();
-    let mut state = SyncState::load(&session.account.dir)?;
-    let key = session.account.master_key();
 
     // 3. Reconcile each note UUID.
     let mut conflict_notes: Vec<Note> = Vec::new();
@@ -171,7 +221,6 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
                     }
                     _ => {
                         // True two-sided conflict: never silently lose text!
-                        // Keep the newer edit under `id`, and preserve the older edit as a new note.
                         let (winner_is_local, winner_hash, loser) =
                             if local_note.updated_at >= remote_note.updated_at {
                                 (true, local_note.content_hash.clone(), remote_note)
@@ -218,6 +267,30 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
         report.uploaded += 1;
     }
 
+    // 5. Sync immutable encrypted `.rbin` attachments (UUID-addressed, conflict-free).
+    let local_att_ids: BTreeSet<Uuid> = session.attachments.list_ids()?.into_iter().collect();
+    let remote_att_ids: BTreeSet<Uuid> = remote_objects
+        .iter()
+        .filter_map(|obj| parse_uuid_with_ext(&obj.name, ENCRYPTED_ATTACHMENT_EXT))
+        .collect();
+
+    for id in local_att_ids.difference(&remote_att_ids) {
+        let raw = session.attachments.load_raw(*id)?;
+        backend
+            .upload(&prefix, &format!("{id}.{ENCRYPTED_ATTACHMENT_EXT}"), raw)
+            .await?;
+        report.attachments_uploaded += 1;
+    }
+    for id in remote_att_ids.difference(&local_att_ids) {
+        let raw = backend
+            .download(&prefix, &format!("{id}.{ENCRYPTED_ATTACHMENT_EXT}"))
+            .await?;
+        // Decrypt-verify before saving locally so corrupt/wrong-key blobs never land on disk.
+        let _ = decrypt_and_decode(&raw, session.account.master_key())?;
+        session.attachments.save_raw(*id, &raw)?;
+        report.attachments_downloaded += 1;
+    }
+
     state.save(&session.account.dir)?;
     Ok(report)
 }
@@ -227,7 +300,7 @@ fn decrypt_note(blob: &[u8], key: &crate::crypto::MasterKey) -> Result<Note> {
     Ok(serde_json::from_slice(&plaintext)?)
 }
 
-fn parse_note_id(file_name: &str) -> Option<Uuid> {
-    let stem = file_name.strip_suffix(&format!(".{ENCRYPTED_NOTE_EXT}"))?;
+fn parse_uuid_with_ext(file_name: &str, ext: &str) -> Option<Uuid> {
+    let stem = file_name.strip_suffix(&format!(".{ext}"))?;
     Uuid::parse_str(stem).ok()
 }
