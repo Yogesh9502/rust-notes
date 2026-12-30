@@ -57,6 +57,27 @@ cargo run -p notes-cli -- sync --provider koofr
 cargo run -p notes-cli -- --vault ./vault-device2 login --account "you@example.com" --provider koofr
 ```
 
+## Phase 2 — Desktop App (Tauri v2 + Svelte 5)
+
+Requires **Node.js 22 LTS** (https://nodejs.org/) alongside Rust:
+
+```powershell
+cd apps\tauri-app
+npm install
+
+# Run in dev mode (opens the native Windows app window)
+npm run tauri dev
+
+# Build a real Windows installer (.msi / .exe)
+npm run tauri build
+```
+
+Features included:
+- **Account Vault Gate**: Unlock local vault, create a new salted vault, or **Cloud Login** from Koofr / Backblaze B2
+- **Notes Workspace**: Instant in-memory SQLite FTS5 search, tags, Markdown Edit / Split / Read views, encrypted autosave, Export `.md`, Lock, and Light/Dark theme
+- **Cloud Settings**: Switch between **Koofr (WebDAV)** and **Backblaze B2 (S3)** with one-click sync
+- **Mobile-ready layout**: Responsive sidebar/editor + `#[cfg_attr(mobile, tauri::mobile_entry_point)]` ready for Phase 4 Android
+
 ## Device & Cloud Setup
 
 See [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) for step-by-step instructions covering:

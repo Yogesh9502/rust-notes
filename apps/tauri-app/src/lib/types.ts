@@ -1,0 +1,75 @@
+export interface VaultStatus {
+  exists: boolean;
+  unlocked: boolean;
+  vault_dir: string;
+  account_label: string | null;
+  account_id: string | null;
+  cloud_prefix: string | null;
+  has_user_salt: boolean;
+}
+
+export interface Note {
+  id: string;
+  title: string;
+  tags: string[];
+  body: string;
+  created_at: string;
+  updated_at: string;
+  deleted: boolean;
+  content_hash: string;
+}
+
+export interface NoteSummary {
+  id: string;
+  title: string;
+  tags: string[];
+  updated_at: string;
+  snippet: string;
+}
+
+export interface KoofrSettings {
+  base_url: string;
+  email: string;
+  app_password: string;
+}
+
+export interface B2Settings {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  key_id: string;
+  application_key: string;
+}
+
+export interface CloudSettings {
+  active_provider: "koofr" | "b2";
+  koofr: KoofrSettings;
+  b2: B2Settings;
+}
+
+export interface SyncReport {
+  provider: string;
+  uploaded: number;
+  downloaded: number;
+  conflicts: number;
+  unchanged: number;
+  meta_uploaded: boolean;
+}
+
+export function defaultCloudSettings(): CloudSettings {
+  return {
+    active_provider: "koofr",
+    koofr: {
+      base_url: "https://app.koofr.net/dav/Koofr",
+      email: "",
+      app_password: "",
+    },
+    b2: {
+      endpoint: "",
+      region: "",
+      bucket: "",
+      key_id: "",
+      application_key: "",
+    },
+  };
+}

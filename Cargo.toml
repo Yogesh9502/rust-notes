@@ -4,6 +4,9 @@ members = [
     "crates/notes-core",
     "crates/notes-cli",
 ]
+exclude = [
+    "apps/tauri-app/src-tauri",
+]
 
 [workspace.package]
 version = "0.1.0"

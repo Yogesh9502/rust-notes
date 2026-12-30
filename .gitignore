@@ -1,5 +1,9 @@
 /target
 /vault
+/apps/tauri-app/node_modules
+/apps/tauri-app/dist
+/apps/tauri-app/src-tauri/target
+/apps/tauri-app/src-tauri/gen
 .env
 .env.*
 **/*.rs.bk

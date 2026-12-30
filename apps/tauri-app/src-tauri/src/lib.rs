@@ -1,0 +1,423 @@
+use std::{fs, path::PathBuf};
+
+use notes_core::{
+    clone_vault_from_cloud, sync_vault, CloudSync, Note, NoteSummary, S3Config, S3Sync,
+    VaultAccount, VaultSession, WebDavConfig, WebDavSync,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{Manager, State};
+use tokio::sync::Mutex;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const CLOUD_SETTINGS_FILE: &str = "cloud_settings.json";
+
+/// Shared application state managed by Tauri.
+///
+/// The unlocked `VaultSession` (including the derived `MasterKey` and in-memory SQLite FTS5
+/// search index) exists **only in RAM** and is wiped the moment the user clicks Lock or closes the app.
+pub struct AppState {
+    session: Mutex<Option<VaultSession>>,
+    vault_dir: PathBuf,
+    settings_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct VaultStatusDto {
+    pub exists: bool,
+    pub unlocked: bool,
+    pub vault_dir: String,
+    pub account_label: Option<String>,
+    pub account_id: Option<String>,
+    pub cloud_prefix: Option<String>,
+    pub has_user_salt: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub struct KoofrSettings {
+    #[serde(default = "default_koofr_url")]
+    pub base_url: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub app_password: String,
+}
+
+fn default_koofr_url() -> String {
+    "https://app.koofr.net/dav/Koofr".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub struct B2Settings {
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub bucket: String,
+    #[serde(default)]
+    pub key_id: String,
+    #[serde(default)]
+    pub application_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct CloudSettings {
+    /// Active provider: `"koofr"` or `"b2"`.
+    #[serde(default = "default_provider")]
+    pub active_provider: String,
+    #[serde(default)]
+    pub koofr: KoofrSettings,
+    #[serde(default)]
+    pub b2: B2Settings,
+}
+
+fn default_provider() -> String {
+    "koofr".to_string()
+}
+
+impl Default for CloudSettings {
+    fn default() -> Self {
+        Self {
+            active_provider: default_provider(),
+            koofr: KoofrSettings::default(),
+            b2: B2Settings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SyncReportDto {
+    pub provider: String,
+    pub uploaded: usize,
+    pub downloaded: usize,
+    pub conflicts: usize,
+    pub unchanged: usize,
+    pub meta_uploaded: bool,
+}
+
+fn err_str(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn clean_opt(s: Option<String>) -> Option<String> {
+    s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+fn load_settings(path: &PathBuf) -> Result<CloudSettings, String> {
+    if !path.exists() {
+        return Ok(CloudSettings::default());
+    }
+    let raw = fs::read_to_string(path).map_err(err_str)?;
+    serde_json::from_str(&raw).map_err(err_str)
+}
+
+fn write_settings(path: &PathBuf, settings: &CloudSettings) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(err_str)?;
+    }
+    let raw = serde_json::to_string_pretty(settings).map_err(err_str)?;
+    fs::write(path, raw).map_err(err_str)
+}
+
+fn build_backend(settings: &CloudSettings, provider_override: Option<&str>) -> Result<Box<dyn CloudSync>, String> {
+    let provider = provider_override.unwrap_or(&settings.active_provider);
+    match provider {
+        "koofr" => {
+            if settings.koofr.email.trim().is_empty() || settings.koofr.app_password.trim().is_empty() {
+                return Err("Please enter your Koofr email and WebDAV app password in Cloud Settings.".into());
+            }
+            let backend = WebDavSync::new(WebDavConfig {
+                base_url: if settings.koofr.base_url.trim().is_empty() {
+                    default_koofr_url()
+                } else {
+                    settings.koofr.base_url.clone()
+                },
+                username: settings.koofr.email.clone(),
+                password: Zeroizing::new(settings.koofr.app_password.trim().to_string()),
+            })
+            .map_err(err_str)?;
+            Ok(Box::new(backend))
+        }
+        "b2" => {
+            let b2 = &settings.b2;
+            if b2.endpoint.trim().is_empty()
+                || b2.region.trim().is_empty()
+                || b2.bucket.trim().is_empty()
+                || b2.key_id.trim().is_empty()
+                || b2.application_key.trim().is_empty()
+            {
+                return Err("Please fill in all Backblaze B2 fields (endpoint, region, bucket, keyID, applicationKey).".into());
+            }
+            let backend = S3Sync::new(S3Config {
+                endpoint: b2.endpoint.clone(),
+                region: b2.region.clone(),
+                bucket: b2.bucket.clone(),
+                access_key_id: b2.key_id.clone(),
+                secret_access_key: Zeroizing::new(b2.application_key.trim().to_string()),
+            })
+            .map_err(err_str)?;
+            Ok(Box::new(backend))
+        }
+        other => Err(format!("Unsupported cloud provider: {other}")),
+    }
+}
+
+fn build_status(vault_dir: &PathBuf, unlocked: bool) -> VaultStatusDto {
+    let vault_dir_str = vault_dir.display().to_string();
+    match VaultAccount::read_meta(vault_dir) {
+        Ok(meta) => VaultStatusDto {
+            exists: true,
+            unlocked,
+            vault_dir: vault_dir_str,
+            account_label: Some(meta.account_label),
+            account_id: Some(meta.account_id.to_string()),
+            cloud_prefix: Some(meta.cloud_prefix()),
+            has_user_salt: meta.has_user_salt,
+        },
+        Err(_) => VaultStatusDto {
+            exists: false,
+            unlocked: false,
+            vault_dir: vault_dir_str,
+            account_label: None,
+            account_id: None,
+            cloud_prefix: None,
+            has_user_salt: false,
+        },
+    }
+}
+
+#[tauri::command]
+async fn vault_status(state: State<'_, AppState>) -> Result<VaultStatusDto, String> {
+    let unlocked = state.session.lock().await.is_some();
+    Ok(build_status(&state.vault_dir, unlocked))
+}
+
+#[tauri::command]
+async fn create_vault(
+    state: State<'_, AppState>,
+    account_label: String,
+    passphrase: String,
+    user_salt: Option<String>,
+) -> Result<VaultStatusDto, String> {
+    let pass = Zeroizing::new(passphrase);
+    let salt = clean_opt(user_salt).map(Zeroizing::new);
+    let session = VaultSession::create(
+        &state.vault_dir,
+        &account_label,
+        pass.as_str(),
+        salt.as_deref().map(String::as_str),
+    )
+    .map_err(err_str)?;
+
+    *state.session.lock().await = Some(session);
+    Ok(build_status(&state.vault_dir, true))
+}
+
+#[tauri::command]
+async fn unlock_vault(
+    state: State<'_, AppState>,
+    passphrase: String,
+    user_salt: Option<String>,
+) -> Result<VaultStatusDto, String> {
+    let pass = Zeroizing::new(passphrase);
+    let salt = clean_opt(user_salt).map(Zeroizing::new);
+    let session = VaultSession::unlock(
+        &state.vault_dir,
+        pass.as_str(),
+        salt.as_deref().map(String::as_str),
+    )
+    .map_err(err_str)?;
+
+    *state.session.lock().await = Some(session);
+    Ok(build_status(&state.vault_dir, true))
+}
+
+#[tauri::command]
+async fn login_from_cloud(
+    state: State<'_, AppState>,
+    account_label: String,
+    passphrase: String,
+    user_salt: Option<String>,
+    settings: CloudSettings,
+) -> Result<(VaultStatusDto, SyncReportDto), String> {
+    let backend = build_backend(&settings, None)?;
+    let pass = Zeroizing::new(passphrase);
+    let salt = clean_opt(user_salt).map(Zeroizing::new);
+
+    let (session, report) = clone_vault_from_cloud(
+        backend.as_ref(),
+        &state.vault_dir,
+        &account_label,
+        pass.as_str(),
+        salt.as_deref().map(String::as_str),
+    )
+    .await
+    .map_err(err_str)?;
+
+    write_settings(&state.settings_path, &settings)?;
+    *state.session.lock().await = Some(session);
+
+    Ok((
+        build_status(&state.vault_dir, true),
+        SyncReportDto {
+            provider: report.provider,
+            uploaded: report.uploaded,
+            downloaded: report.downloaded,
+            conflicts: report.conflicts,
+            unchanged: report.unchanged,
+            meta_uploaded: report.meta_uploaded,
+        },
+    ))
+}
+
+#[tauri::command]
+async fn lock_vault(state: State<'_, AppState>) -> Result<VaultStatusDto, String> {
+    *state.session.lock().await = None;
+    Ok(build_status(&state.vault_dir, false))
+}
+
+#[tauri::command]
+async fn list_notes(state: State<'_, AppState>) -> Result<Vec<NoteSummary>, String> {
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session.list_notes().map_err(err_str)
+}
+
+#[tauri::command]
+async fn search_notes(state: State<'_, AppState>, query: String) -> Result<Vec<NoteSummary>, String> {
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    if query.trim().is_empty() {
+        return session.list_notes().map_err(err_str);
+    }
+    session.search_notes(&query).map_err(err_str)
+}
+
+#[tauri::command]
+async fn get_note(state: State<'_, AppState>, id: String) -> Result<Note, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session.get_note(uuid).map_err(err_str)
+}
+
+#[tauri::command]
+async fn create_note(
+    state: State<'_, AppState>,
+    title: String,
+    body: String,
+    tags: Vec<String>,
+) -> Result<Note, String> {
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session.create_note(title, body, tags).map_err(err_str)
+}
+
+#[tauri::command]
+async fn update_note(
+    state: State<'_, AppState>,
+    id: String,
+    title: Option<String>,
+    body: Option<String>,
+    tags: Option<Vec<String>>,
+) -> Result<Note, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session.update_note(uuid, title, body, tags).map_err(err_str)
+}
+
+#[tauri::command]
+async fn delete_note(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session.delete_note(uuid).map_err(err_str)
+}
+
+#[tauri::command]
+async fn export_note_markdown(state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    let note = session.get_note(uuid).map_err(err_str)?;
+    Ok(note.to_markdown())
+}
+
+#[tauri::command]
+async fn get_cloud_settings(state: State<'_, AppState>) -> Result<CloudSettings, String> {
+    load_settings(&state.settings_path)
+}
+
+#[tauri::command]
+async fn save_cloud_settings(
+    state: State<'_, AppState>,
+    settings: CloudSettings,
+) -> Result<(), String> {
+    write_settings(&state.settings_path, &settings)
+}
+
+#[tauri::command]
+async fn sync_now(
+    state: State<'_, AppState>,
+    provider: Option<String>,
+) -> Result<SyncReportDto, String> {
+    let settings = load_settings(&state.settings_path)?;
+    let backend = build_backend(&settings, provider.as_deref())?;
+
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    let report = sync_vault(session, backend.as_ref()).await.map_err(err_str)?;
+
+    Ok(SyncReportDto {
+        provider: report.provider,
+        uploaded: report.uploaded,
+        downloaded: report.downloaded,
+        conflicts: report.conflicts,
+        unchanged: report.unchanged,
+        meta_uploaded: report.meta_uploaded,
+    })
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .expect("failed to resolve platform app_data_dir");
+            let vault_dir = data_dir.join("vault");
+            let settings_path = data_dir.join(CLOUD_SETTINGS_FILE);
+
+            app.manage(AppState {
+                session: Mutex::new(None),
+                vault_dir,
+                settings_path,
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            vault_status,
+            create_vault,
+            unlock_vault,
+            login_from_cloud,
+            lock_vault,
+            list_notes,
+            search_notes,
+            get_note,
+            create_note,
+            update_note,
+            delete_note,
+            export_note_markdown,
+            get_cloud_settings,
+            save_cloud_settings,
+            sync_now,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Rust Notes");
+}
