@@ -45,4 +45,19 @@ If you later want to compile locally on Windows/Linux:
 5. Find the APK at:
    `apps\tauri-app\src-tauri\gen\android\app\build\outputs\apk\universal\debug\` (or `arm64/debug/`).
 
-*(Optional)* For a Play-Store-style release-signed APK, generate your own Android keystore with `keytool` and keep it strictly **outside** Git!
+*(Optional)* For a Play-Store-style, **much smaller (~10–15 MB) release-signed APK** that upgrades cleanly in place without uninstalling:
+
+1. Generate your keystore **once** on your PC (keep it strictly **outside** Git and back it up safely!):
+   ```powershell
+   keytool -genkey -v -keystore rust-notes-release.keystore -alias rustnotes -keyalg RSA -keysize 2048 -validity 10000
+   ```
+2. Base64-encode it on Windows:
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("rust-notes-release.keystore")) | Set-Clipboard
+   ```
+3. In your GitHub repo → **Settings → Secrets and variables → Actions → New repository secret**, add:
+   - `ANDROID_KEYSTORE_BASE64` (pasted from clipboard)
+   - `ANDROID_KEYSTORE_PASSWORD`
+   - `ANDROID_KEY_ALIAS` (`rustnotes`)
+   - `ANDROID_KEY_PASSWORD`
+4. The next **Build Windows & Android** run automatically produces a shrunk, release-signed ARM64 `.apk`! *(Without those secrets, CI still builds a working debug `.apk` automatically.)*

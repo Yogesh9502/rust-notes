@@ -76,15 +76,42 @@ jobs:
       - name: Install frontend dependencies
         working-directory: apps/tauri-app
         run: npm ci
-      - name: Initialize Android project (if missing)
+      - name: Initialize Android project & patch soft-keyboard resize
         working-directory: apps/tauri-app
+        shell: bash
         run: |
           if [ ! -d src-tauri/gen/android ]; then
             npm run tauri -- android init --ci --skip-targets-install
           fi
-      - name: Build Android ARM64 APK
+          MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+          if ! grep -q 'windowSoftInputMode' "$MANIFEST"; then
+            sed -i 's/android:name=".MainActivity"/android:name=".MainActivity"\n            android:windowSoftInputMode="adjustResize"/' "$MANIFEST"
+          fi
+          grep -n 'windowSoftInputMode' "$MANIFEST"
+      - name: Build Android ARM64 APK (signed release if secrets set, else debug)
         working-directory: apps/tauri-app
-        run: npm run tauri -- android build --apk --debug --target aarch64
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "Building signed release ARM64 APK..."
+            KS_PATH="$RUNNER_TEMP/release.keystore"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+            cat > src-tauri/gen/android/keystore.properties <<EOF
+          password=$ANDROID_KEYSTORE_PASSWORD
+          keyAlias=$ANDROID_KEY_ALIAS
+          keyPassword=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}
+          storeFile=$KS_PATH
+          EOF
+            npm run tauri -- android build --apk --target aarch64
+          else
+            echo "No release keystore secrets configured — building debug ARM64 APK."
+            npm run tauri -- android build --apk --debug --target aarch64
+          fi
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:

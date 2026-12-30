@@ -19,3 +19,9 @@ tauri = { version = "2", features = [] }
 tokio = { version = "1", features = ["sync"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 zeroize = "1.8"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

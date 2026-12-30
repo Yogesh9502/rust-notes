@@ -1,22 +1,32 @@
 <script lang="ts">
   import { api } from "./api";
+  import Icon from "./Icon.svelte";
   import { defaultCloudSettings, type CloudSettings } from "./types";
 
   let {
     cloudPrefix,
+    autoLockMinutes,
     onClose,
     onSaved,
+    onToast,
   }: {
     cloudPrefix: string | null;
+    autoLockMinutes: number;
     onClose: () => void;
-    onSaved: (settings: CloudSettings) => void;
+    onSaved: (settings: CloudSettings, autoLockMins: number) => void;
+    onToast: (message: string, isError?: boolean) => void;
   } = $props();
 
   let settings = $state<CloudSettings>(defaultCloudSettings());
+  let localAutoLock = $state(0);
   let loading = $state(true);
   let saving = $state(false);
   let error = $state("");
   let copied = $state(false);
+
+  $effect(() => {
+    localAutoLock = autoLockMinutes;
+  });
 
   $effect(() => {
     api
@@ -38,7 +48,7 @@
     error = "";
     try {
       await api.saveCloudSettings(settings);
-      onSaved(settings);
+      onSaved(settings, localAutoLock);
       onClose();
     } catch (err) {
       error = String(err);
@@ -59,6 +69,7 @@
       a.download = `rust-notes-backup-${stamp}.md`;
       a.click();
       URL.revokeObjectURL(url);
+      onToast("Exported full Markdown backup.");
     } catch (err) {
       error = String(err);
     }
@@ -68,6 +79,7 @@
     if (!cloudPrefix) return;
     await navigator.clipboard.writeText(cloudPrefix);
     copied = true;
+    onToast("Cloud folder prefix copied.");
     setTimeout(() => (copied = false), 1500);
   }
 </script>
@@ -79,8 +91,10 @@
 >
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title">
     <div class="modal-header">
-      <h2 id="cloud-modal-title">Cloud Sync Settings</h2>
-      <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}>✕</button>
+      <h2 id="cloud-modal-title">Cloud & Vault Settings</h2>
+      <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}>
+        <Icon name="x" size={16} />
+      </button>
     </div>
 
     {#if cloudPrefix}
@@ -89,6 +103,7 @@
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;">
           <span class="mono" style="color:var(--ink-primary);">{cloudPrefix}</span>
           <button type="button" class="btn btn-ghost" onclick={copyPrefix}>
+            <Icon name={copied ? "check" : "copy"} size={14} />
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
@@ -187,8 +202,8 @@
           </div>
         {/if}
 
-        <div class="meta-box" style="gap:8px;">
-          <strong style="font-size:12px;text-transform:uppercase;letter-spacing:0.04em;">Auto-Sync</strong>
+        <div class="meta-box" style="gap:9px;">
+          <strong style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;">Sync & Security</strong>
           <label class="checkbox-row">
             <input type="checkbox" bind:checked={settings.auto_sync_on_unlock} />
             <span>Sync automatically when unlocking vault</span>
@@ -197,14 +212,25 @@
             <input type="checkbox" bind:checked={settings.auto_sync_on_save} />
             <span>Auto-sync 4s after saving edits</span>
           </label>
+          <div class="setting-row">
+            <label for="cfg-autolock">Auto-lock when idle</label>
+            <select id="cfg-autolock" class="select" bind:value={localAutoLock}>
+              <option value={0}>Off</option>
+              <option value={5}>5 min</option>
+              <option value={15}>15 min</option>
+              <option value={30}>30 min</option>
+            </select>
+          </div>
         </div>
 
         <div class="alert alert-info">
-          Notes are encrypted locally with <strong>Argon2id + AES-256-GCM</strong> before upload. Credentials are saved only on this device.
+          <Icon name="shield" size={16} />
+          <span>Notes are encrypted locally with <strong>Argon2id + AES-256-GCM</strong> before upload. Credentials stay only on this device.</span>
         </div>
 
-        <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap;">
+        <div class="modal-actions">
           <button type="button" class="btn btn-ghost" onclick={exportAllBackup}>
+            <Icon name="download" size={14} />
             Export All .md
           </button>
           <div style="display:flex;gap:8px;">

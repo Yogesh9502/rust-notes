@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from "./api";
+  import Icon from "./Icon.svelte";
   import { defaultCloudSettings, type CloudSettings, type SyncReport, type VaultStatus } from "./types";
 
   let {
@@ -90,7 +91,7 @@
         aria-label="Toggle theme"
         onclick={onToggleTheme}
       >
-        {theme === "dark" ? "☀" : "☾"}
+        <Icon name={theme === "dark" ? "sun" : "moon"} size={17} />
       </button>
     </div>
 
@@ -166,6 +167,7 @@
         {/if}
 
         <button class="btn btn-primary" type="submit" disabled={busy}>
+          <Icon name="lock" size={15} />
           {busy ? "Unlocking…" : "Unlock Vault"}
         </button>
       {:else if mode === "create"}
@@ -219,6 +221,7 @@
         </div>
 
         <button class="btn btn-primary" type="submit" disabled={busy || status.exists}>
+          <Icon name="shield" size={15} />
           {busy ? "Creating encrypted vault…" : status.exists ? "Vault already exists locally" : "Create Account Vault"}
         </button>
       {:else}
@@ -292,7 +295,7 @@
               id="login-koofr-pw"
               class="input"
               type="password"
-              placeholder="Generated in Koofr → Preferences → Password"
+              placeholder="Koofr → Preferences → Password → App passwords"
               bind:value={cloudSettings.koofr.app_password}
               required
             />
@@ -325,6 +328,7 @@
         {/if}
 
         <button class="btn btn-primary" type="submit" disabled={busy || status.exists}>
+          <Icon name="cloud" size={15} />
           {busy ? "Signing in & downloading…" : status.exists ? "Vault already exists locally" : "Sign In & Pull Notes"}
         </button>
       {/if}
