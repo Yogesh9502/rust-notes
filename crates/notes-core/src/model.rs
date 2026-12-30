@@ -22,6 +22,9 @@ pub struct Note {
     /// Soft-delete tombstone flag so deletions propagate safely during cloud sync.
     #[serde(default)]
     pub deleted: bool,
+    /// Keeps important notes sorted to the top of note lists and search results.
+    #[serde(default)]
+    pub pinned: bool,
     /// Optional content hash (SHA-256 hex) for fast change detection during sync.
     #[serde(default)]
     pub content_hash: String,
@@ -35,6 +38,8 @@ pub struct NoteSummary {
     pub tags: Vec<String>,
     pub updated_at: DateTime<Utc>,
     pub snippet: String,
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 impl Note {
@@ -49,6 +54,7 @@ impl Note {
             created_at: now,
             updated_at: now,
             deleted: false,
+            pinned: false,
             content_hash: String::new(),
         };
         note.refresh_hash();
@@ -75,14 +81,32 @@ impl Note {
         self.refresh_hash();
     }
 
-    /// Marks the note as deleted (tombstone) for conflict-safe cloud sync.
-    pub fn mark_deleted(&mut self) {
-        self.deleted = true;
+    /// Pins or unpins the note, bumping `updated_at` and refreshing `content_hash`.
+    pub fn set_pinned(&mut self, pinned: bool) {
+        self.pinned = pinned;
         self.updated_at = Utc::now();
         self.refresh_hash();
     }
 
-    /// Computes a deterministic SHA-256 hash of title, tags, body, and deleted state.
+    /// Marks the note as deleted (tombstone) for conflict-safe cloud sync.
+    pub fn mark_deleted(&mut self) {
+        self.deleted = true;
+        self.pinned = false;
+        self.updated_at = Utc::now();
+        self.refresh_hash();
+    }
+
+    /// Restores a soft-deleted note from Trash so it becomes active and syncs back.
+    pub fn restore(&mut self) {
+        self.deleted = false;
+        self.updated_at = Utc::now();
+        self.refresh_hash();
+    }
+
+    /// Computes a deterministic SHA-256 hash of title, tags, body, deleted, and pinned state.
+    ///
+    /// Note: `pinned` is only hashed when `true` so existing pre-5A unpinned `.rnote` files
+    /// keep their exact original hash (zero unnecessary re-uploads on upgrade).
     pub fn refresh_hash(&mut self) {
         let mut hasher = Sha256::new();
         hasher.update(self.title.as_bytes());
@@ -94,6 +118,9 @@ impl Note {
         hasher.update([0u8]);
         hasher.update(self.body.as_bytes());
         hasher.update([0u8, u8::from(self.deleted)]);
+        if self.pinned {
+            hasher.update([0u8, b'p']);
+        }
         self.content_hash = format!("{:x}", hasher.finalize());
     }
 
@@ -115,6 +142,7 @@ impl Note {
             tags: self.tags.clone(),
             updated_at: self.updated_at,
             snippet,
+            pinned: self.pinned,
         }
     }
 
@@ -130,12 +158,14 @@ impl Note {
                 .collect();
             format!("[{}]", quoted.join(", "))
         };
+        let pinned_line = if self.pinned { "pinned: true\n" } else { "" };
 
         format!(
-            "---\nid: {}\ntitle: \"{}\"\ntags: {}\ncreated_at: {}\nupdated_at: {}\n---\n\n{}\n",
+            "---\nid: {}\ntitle: \"{}\"\ntags: {}\n{}created_at: {}\nupdated_at: {}\n---\n\n{}\n",
             self.id,
             self.title.replace('"', "\\\""),
             tags_line,
+            pinned_line,
             self.created_at.to_rfc3339(),
             self.updated_at.to_rfc3339(),
             self.body.trim_end(),

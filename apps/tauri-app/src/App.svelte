@@ -7,15 +7,18 @@
   import type { Note, NoteSummary, VaultStatus } from "./lib/types";
 
   type EditorMode = "edit" | "split" | "preview";
+  type SidebarTab = "notes" | "trash";
 
   let theme = $state<"light" | "dark">(
-    (typeof localStorage !== "undefined" && localStorage.getItem("rust-notes-theme") === "dark")
+    typeof localStorage !== "undefined" && localStorage.getItem("rust-notes-theme") === "dark"
       ? "dark"
       : "light",
   );
 
   let status = $state<VaultStatus | null>(null);
   let notes = $state<NoteSummary[]>([]);
+  let trash = $state<NoteSummary[]>([]);
+  let sidebarTab = $state<SidebarTab>("notes");
   let activeTag = $state<string | null>(null);
   let searchQuery = $state("");
 
@@ -23,6 +26,7 @@
   let draftTitle = $state("");
   let draftTags = $state("");
   let draftBody = $state("");
+  let textareaEl = $state<HTMLTextAreaElement | undefined>(undefined);
   let editorMode = $state<EditorMode>(
     typeof window !== "undefined" && window.innerWidth <= 780 ? "edit" : "split",
   );
@@ -32,12 +36,15 @@
   let confirmDelete = $state(false);
   let showCloudModal = $state(false);
   let activeProvider = $state<"koofr" | "b2">("koofr");
+  let autoSyncOnUnlock = $state(false);
+  let autoSyncOnSave = $state(false);
 
   let syncing = $state(false);
   let syncStatus = $state("");
   let syncError = $state(false);
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let autoSyncTimer: ReturnType<typeof setTimeout> | undefined;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
   $effect(() => {
@@ -74,15 +81,17 @@
     const s = await api.vaultStatus();
     status = s;
     if (s.unlocked) {
-      await loadCloudProvider();
+      await loadCloudPrefs();
       await refreshNotes();
     }
   }
 
-  async function loadCloudProvider() {
+  async function loadCloudPrefs() {
     try {
       const cfg = await api.getCloudSettings();
       activeProvider = cfg.active_provider;
+      autoSyncOnUnlock = cfg.auto_sync_on_unlock;
+      autoSyncOnSave = cfg.auto_sync_on_save;
     } catch {
       // Ignore missing config before first save.
     }
@@ -96,14 +105,20 @@
     status = next;
     syncStatus = msg ?? "";
     syncError = false;
-    await loadCloudProvider();
+    await loadCloudPrefs();
     await refreshNotes();
+    if (autoSyncOnUnlock && !msg) {
+      void handleSync();
+    }
   }
 
   async function handleLock() {
+    clearTimeout(autoSyncTimer);
     await flushSave();
     activeNote = null;
     notes = [];
+    trash = [];
+    sidebarTab = "notes";
     searchQuery = "";
     activeTag = null;
     mobileEditing = false;
@@ -111,9 +126,12 @@
   }
 
   async function refreshNotes() {
-    notes = searchQuery.trim()
-      ? await api.searchNotes(searchQuery)
-      : await api.listNotes();
+    const [activeList, trashList] = await Promise.all([
+      searchQuery.trim() ? api.searchNotes(searchQuery) : api.listNotes(),
+      api.listTrash(),
+    ]);
+    notes = activeList;
+    trash = trashList;
   }
 
   let allTags = $derived.by(() => {
@@ -131,6 +149,11 @@
   let renderedHtml = $derived.by(() => {
     const raw = marked.parse(draftBody || "", { async: false }) as string;
     return DOMPurify.sanitize(raw);
+  });
+
+  let wordCount = $derived.by(() => {
+    const trimmed = draftBody.trim();
+    return trimmed ? trimmed.split(/\s+/).length : 0;
   });
 
   function onSearchInput() {
@@ -154,6 +177,7 @@
 
   async function createNewNote() {
     await flushSave();
+    sidebarTab = "notes";
     const tags = activeTag ? [activeTag] : [];
     const created = await api.createNote("Untitled note", "", tags);
     activeNote = created;
@@ -183,6 +207,16 @@
     }, 450);
   }
 
+  function scheduleAutoSync() {
+    if (!autoSyncOnSave) return;
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = setTimeout(() => {
+      if (!syncing && status?.unlocked) {
+        void handleSync();
+      }
+    }, 4000);
+  }
+
   async function flushSave() {
     if (!activeNote) return;
     clearTimeout(saveTimer);
@@ -209,9 +243,19 @@
       activeNote = updated;
       saveLabel = "Saved encrypted";
       await refreshNotes();
+      scheduleAutoSync();
     } catch (err) {
       saveLabel = `Save failed: ${String(err)}`;
     }
+  }
+
+  async function togglePin() {
+    if (!activeNote) return;
+    await flushSave();
+    const updated = await api.setNotePinned(activeNote.id, !activeNote.pinned);
+    activeNote = updated;
+    await refreshNotes();
+    scheduleAutoSync();
   }
 
   async function handleDelete() {
@@ -227,6 +271,38 @@
     confirmDelete = false;
     mobileEditing = false;
     await refreshNotes();
+    scheduleAutoSync();
+  }
+
+  async function handleRestore(id: string) {
+    const restored = await api.restoreNote(id);
+    await refreshNotes();
+    sidebarTab = "notes";
+    activeNote = restored;
+    draftTitle = restored.title;
+    draftTags = restored.tags.join(", ");
+    draftBody = restored.body;
+    saveLabel = "Restored";
+    scheduleAutoSync();
+  }
+
+  function insertMarkdown(prefix: string, suffix = "", placeholder = "text") {
+    const el = textareaEl;
+    if (!el) {
+      draftBody += `${prefix}${placeholder}${suffix}`;
+      scheduleSave();
+      return;
+    }
+    const start = el.selectionStart ?? draftBody.length;
+    const end = el.selectionEnd ?? draftBody.length;
+    const selected = draftBody.slice(start, end) || placeholder;
+    const next = `${draftBody.slice(0, start)}${prefix}${selected}${suffix}${draftBody.slice(end)}`;
+    draftBody = next;
+    scheduleSave();
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(start + prefix.length, start + prefix.length + selected.length);
+    });
   }
 
   async function handleExport() {
@@ -329,61 +405,98 @@
           + New Note
         </button>
 
-        <div class="search-wrap">
-          <span class="search-icon" aria-hidden="true">⌕</span>
-          <input
-            id="search-notes-input"
-            class="input search-input"
-            type="search"
-            placeholder="Search notes (FTS5)…"
-            bind:value={searchQuery}
-            oninput={onSearchInput}
-          />
+        <div class="segmented two" role="tablist" aria-label="Sidebar view">
+          <button
+            type="button"
+            class={{ active: sidebarTab === "notes" }}
+            onclick={() => (sidebarTab = "notes")}
+          >
+            Notes ({notes.length})
+          </button>
+          <button
+            type="button"
+            class={{ active: sidebarTab === "trash" }}
+            onclick={() => (sidebarTab = "trash")}
+          >
+            Trash{trash.length > 0 ? ` (${trash.length})` : ""}
+          </button>
         </div>
 
-        {#if allTags.length > 0}
-          <div class="tag-strip" aria-label="Filter by tag">
-            <button
-              type="button"
-              class={["tag-chip", { active: activeTag === null }]}
-              onclick={() => (activeTag = null)}
-            >
-              All
-            </button>
-            {#each allTags as tag}
+        {#if sidebarTab === "notes"}
+          <div class="search-wrap">
+            <span class="search-icon" aria-hidden="true">⌕</span>
+            <input
+              id="search-notes-input"
+              class="input search-input"
+              type="search"
+              placeholder="Search notes (Ctrl+K)…"
+              bind:value={searchQuery}
+              oninput={onSearchInput}
+            />
+          </div>
+
+          {#if allTags.length > 0}
+            <div class="tag-strip" aria-label="Filter by tag">
               <button
                 type="button"
-                class={["tag-chip", { active: activeTag === tag }]}
-                onclick={() => (activeTag = activeTag === tag ? null : tag)}
+                class={["tag-chip", { active: activeTag === null }]}
+                onclick={() => (activeTag = null)}
               >
-                #{tag}
+                All
               </button>
-            {/each}
-          </div>
+              {#each allTags as tag}
+                <button
+                  type="button"
+                  class={["tag-chip", { active: activeTag === tag }]}
+                  onclick={() => (activeTag = activeTag === tag ? null : tag)}
+                >
+                  #{tag}
+                </button>
+              {/each}
+            </div>
+          {/if}
         {/if}
       </div>
 
-      <div class="note-list" aria-label="Notes list">
-        {#if filteredNotes.length === 0}
-          <div class="sidebar-empty">
-            {searchQuery.trim() ? "No matching notes." : "No notes yet. Create your first note above."}
-          </div>
+      <div class="note-list" aria-label={sidebarTab === "notes" ? "Notes list" : "Trash list"}>
+        {#if sidebarTab === "notes"}
+          {#if filteredNotes.length === 0}
+            <div class="sidebar-empty">
+              {searchQuery.trim() ? "No matching notes." : "No notes yet. Create your first note above."}
+            </div>
+          {:else}
+            {#each filteredNotes as n (n.id)}
+              <button
+                type="button"
+                class={["note-item", { active: activeNote?.id === n.id }]}
+                onclick={() => openNote(n.id)}
+              >
+                <span class="note-item-title">
+                  {#if n.pinned}<span class="pin-indicator">★ </span>{/if}{n.title || "Untitled note"}
+                </span>
+                {#if n.snippet}
+                  <span class="note-item-snippet">{n.snippet}</span>
+                {/if}
+                <span class="note-item-meta">
+                  <span>{formatDate(n.updated_at)}</span>
+                  <span>{n.tags.length > 0 ? n.tags.map((t) => `#${t}`).join(" ") : ""}</span>
+                </span>
+              </button>
+            {/each}
+          {/if}
+        {:else if trash.length === 0}
+          <div class="sidebar-empty">Trash is empty.</div>
         {:else}
-          {#each filteredNotes as n (n.id)}
-            <button
-              type="button"
-              class={["note-item", { active: activeNote?.id === n.id }]}
-              onclick={() => openNote(n.id)}
-            >
-              <span class="note-item-title">{n.title || "Untitled note"}</span>
-              {#if n.snippet}
-                <span class="note-item-snippet">{n.snippet}</span>
-              {/if}
-              <span class="note-item-meta">
-                <span>{formatDate(n.updated_at)}</span>
-                <span>{n.tags.length > 0 ? n.tags.map((t) => `#${t}`).join(" ") : ""}</span>
-              </span>
-            </button>
+          {#each trash as t (t.id)}
+            <div class="trash-item">
+              <div class="trash-item-info">
+                <span class="note-item-title">{t.title || "Untitled note"}</span>
+                <span class="note-item-meta">{formatDate(t.updated_at)}</span>
+              </div>
+              <button type="button" class="btn btn-secondary" onclick={() => handleRestore(t.id)}>
+                Restore
+              </button>
+            </div>
           {/each}
         {/if}
       </div>
@@ -403,7 +516,7 @@
             id="cloud-settings-btn"
             type="button"
             class="btn btn-secondary"
-            title="Cloud sync settings"
+            title="Cloud sync & backup settings"
             onclick={() => (showCloudModal = true)}
           >
             Cloud
@@ -474,6 +587,14 @@
           </div>
 
           <div class="toolbar-group">
+            <button
+              type="button"
+              class={["btn", activeNote.pinned ? "btn-secondary" : "btn-ghost"]}
+              onclick={togglePin}
+              title={activeNote.pinned ? "Unpin note" : "Pin note to top"}
+            >
+              {activeNote.pinned ? "★ Pinned" : "☆ Pin"}
+            </button>
             <button type="button" class="btn btn-ghost" onclick={handleExport} title="Export as Markdown">
               Export .md
             </button>
@@ -506,10 +627,23 @@
           />
         </div>
 
+        {#if editorMode === "edit" || editorMode === "split"}
+          <div class="format-bar" aria-label="Markdown formatting toolbar">
+            <button type="button" class="fmt-btn" title="Bold" onclick={() => insertMarkdown("**", "**", "bold")}>B</button>
+            <button type="button" class="fmt-btn" title="Italic" onclick={() => insertMarkdown("*", "*", "italic")}><em>I</em></button>
+            <button type="button" class="fmt-btn" title="Heading" onclick={() => insertMarkdown("## ", "", "Heading")}>H2</button>
+            <button type="button" class="fmt-btn" title="Bullet list" onclick={() => insertMarkdown("- ", "", "Item")}>• List</button>
+            <button type="button" class="fmt-btn" title="Checklist" onclick={() => insertMarkdown("- [ ] ", "", "Task")}>☐ Task</button>
+            <button type="button" class="fmt-btn" title="Inline code" onclick={() => insertMarkdown("`", "`", "code")}>Code</button>
+            <button type="button" class="fmt-btn" title="Link" onclick={() => insertMarkdown("[", "](https://)", "label")}>Link</button>
+          </div>
+        {/if}
+
         <div class={["editor-body-wrap", { split: editorMode === "split" }]}>
           {#if editorMode === "edit" || editorMode === "split"}
             <textarea
               id="note-body-textarea"
+              bind:this={textareaEl}
               class="markdown-textarea"
               placeholder="Write in Markdown…"
               bind:value={draftBody}
@@ -529,6 +663,11 @@
             </article>
           {/if}
         </div>
+
+        <footer class="editor-statusbar">
+          <span>{wordCount} {wordCount === 1 ? "word" : "words"} · {draftBody.length} chars</span>
+          <span>{saveLabel}</span>
+        </footer>
       {/if}
     </section>
   </main>
@@ -537,9 +676,11 @@
     <CloudModal
       cloudPrefix={status.cloud_prefix}
       onClose={() => (showCloudModal = false)}
-      onSaved={(provider) => {
-        activeProvider = provider;
-        syncStatus = `Saved ${provider === "koofr" ? "Koofr" : "Backblaze B2"} settings.`;
+      onSaved={(saved) => {
+        activeProvider = saved.active_provider;
+        autoSyncOnUnlock = saved.auto_sync_on_unlock;
+        autoSyncOnSave = saved.auto_sync_on_save;
+        syncStatus = `Saved ${saved.active_provider === "koofr" ? "Koofr" : "Backblaze B2"} settings.`;
         syncError = false;
       }}
     />

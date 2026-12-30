@@ -34,6 +34,8 @@ export const api = {
 
   listNotes: () => invoke<NoteSummary[]>("list_notes"),
 
+  listTrash: () => invoke<NoteSummary[]>("list_trash"),
+
   searchNotes: (query: string) => invoke<NoteSummary[]>("search_notes", { query }),
 
   getNote: (id: string) => invoke<Note>("get_note", { id }),
@@ -52,9 +54,16 @@ export const api = {
       tags: patch.tags ?? null,
     }),
 
+  setNotePinned: (id: string, pinned: boolean) =>
+    invoke<Note>("set_note_pinned", { id, pinned }),
+
   deleteNote: (id: string) => invoke<void>("delete_note", { id }),
 
+  restoreNote: (id: string) => invoke<Note>("restore_note", { id }),
+
   exportNoteMarkdown: (id: string) => invoke<string>("export_note_markdown", { id }),
+
+  exportAllMarkdown: () => invoke<string>("export_all_markdown"),
 
   getCloudSettings: () => invoke<CloudSettings>("get_cloud_settings"),
 

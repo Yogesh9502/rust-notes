@@ -9,7 +9,7 @@
   }: {
     cloudPrefix: string | null;
     onClose: () => void;
-    onSaved: (activeProvider: "koofr" | "b2") => void;
+    onSaved: (settings: CloudSettings) => void;
   } = $props();
 
   let settings = $state<CloudSettings>(defaultCloudSettings());
@@ -38,12 +38,29 @@
     error = "";
     try {
       await api.saveCloudSettings(settings);
-      onSaved(settings.active_provider);
+      onSaved(settings);
       onClose();
     } catch (err) {
       error = String(err);
     } finally {
       saving = false;
+    }
+  }
+
+  async function exportAllBackup() {
+    error = "";
+    try {
+      const md = await api.exportAllMarkdown();
+      const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      const stamp = new Date().toISOString().slice(0, 10);
+      a.href = url;
+      a.download = `rust-notes-backup-${stamp}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      error = String(err);
     }
   }
 
@@ -170,15 +187,32 @@
           </div>
         {/if}
 
+        <div class="meta-box" style="gap:8px;">
+          <strong style="font-size:12px;text-transform:uppercase;letter-spacing:0.04em;">Auto-Sync</strong>
+          <label class="checkbox-row">
+            <input type="checkbox" bind:checked={settings.auto_sync_on_unlock} />
+            <span>Sync automatically when unlocking vault</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" bind:checked={settings.auto_sync_on_save} />
+            <span>Auto-sync 4s after saving edits</span>
+          </label>
+        </div>
+
         <div class="alert alert-info">
           Notes are encrypted locally with <strong>Argon2id + AES-256-GCM</strong> before upload. Credentials are saved only on this device.
         </div>
 
-        <div class="modal-actions">
-          <button type="button" class="btn btn-secondary" onclick={onClose}>Cancel</button>
-          <button type="submit" class="btn btn-primary" disabled={saving}>
-            {saving ? "Saving…" : "Save Settings"}
+        <div class="modal-actions" style="justify-content:space-between;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost" onclick={exportAllBackup}>
+            Export All .md
           </button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-secondary" onclick={onClose}>Cancel</button>
+            <button type="submit" class="btn btn-primary" disabled={saving}>
+              {saving ? "Saving…" : "Save Settings"}
+            </button>
+          </div>
         </div>
       </form>
     {/if}

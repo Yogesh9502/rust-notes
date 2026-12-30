@@ -114,7 +114,16 @@ impl VaultSession {
         Ok(note)
     }
 
-    /// Soft-deletes a note (keeps an encrypted tombstone for Phase 3 cloud sync).
+    /// Pins or unpins a note, re-encrypts it, and refreshes the search index.
+    pub fn set_pinned(&mut self, id: Uuid, pinned: bool) -> Result<Note> {
+        let mut note = self.get_note(id)?;
+        note.set_pinned(pinned);
+        self.store.save(&note, self.account.master_key())?;
+        self.index.upsert(&note)?;
+        Ok(note)
+    }
+
+    /// Soft-deletes a note (keeps an encrypted tombstone for Trash restore and cloud sync).
     pub fn delete_note(&mut self, id: Uuid) -> Result<()> {
         let mut note = self.get_note(id)?;
         note.mark_deleted();
@@ -123,10 +132,32 @@ impl VaultSession {
         Ok(())
     }
 
-    /// Lists summaries for all non-deleted notes sorted by newest edit first.
+    /// Restores a soft-deleted note from Trash and re-indexes it.
+    pub fn restore_note(&mut self, id: Uuid) -> Result<Note> {
+        let mut note = self.store.load(id, self.account.master_key())?;
+        if note.deleted {
+            note.restore();
+            self.store.save(&note, self.account.master_key())?;
+            self.index.upsert(&note)?;
+        }
+        Ok(note)
+    }
+
+    /// Lists summaries for all non-deleted notes (pinned first, then newest edit).
     pub fn list_notes(&self) -> Result<Vec<NoteSummary>> {
-        let notes = self.store.load_all(self.account.master_key(), false)?;
+        let mut notes = self.store.load_all(self.account.master_key(), false)?;
+        notes.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.updated_at.cmp(&a.updated_at)));
         Ok(notes.iter().map(Note::summary).collect())
+    }
+
+    /// Lists soft-deleted notes currently in Trash (newest deletion first).
+    pub fn list_trash(&self) -> Result<Vec<NoteSummary>> {
+        let notes = self.store.load_all(self.account.master_key(), true)?;
+        Ok(notes
+            .iter()
+            .filter(|n| n.deleted)
+            .map(Note::summary)
+            .collect())
     }
 
     /// Searches decrypted notes via the in-memory SQLite FTS5 index.
@@ -137,6 +168,14 @@ impl VaultSession {
     /// Exports a single note to a plain Markdown file with YAML frontmatter.
     pub fn export_markdown(&self, id: Uuid, dest: impl AsRef<Path>) -> Result<()> {
         self.store.export_markdown(id, self.account.master_key(), dest)
+    }
+
+    /// Exports all active notes as a single portable Markdown backup document.
+    pub fn export_all_markdown(&self) -> Result<String> {
+        let mut notes = self.store.load_all(self.account.master_key(), false)?;
+        notes.sort_by(|a, b| b.pinned.cmp(&a.pinned).then_with(|| b.updated_at.cmp(&a.updated_at)));
+        let sections: Vec<String> = notes.iter().map(Note::to_markdown).collect();
+        Ok(sections.join("\n\n<!-- note separator -->\n\n"))
     }
 }
 
@@ -247,5 +286,62 @@ mod tests {
         let reopened = VaultSession::unlock(dir.path(), "super-secret-pass", Some("pepper")).unwrap();
         assert_eq!(reopened.list_notes().unwrap().len(), 1);
         assert_eq!(reopened.search_notes("backblaze").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn phase_5a_pin_trash_restore_and_backwards_compat() {
+        let dir = tempdir().unwrap();
+        let mut session =
+            VaultSession::create(dir.path(), "pin@notes.local", "super-secret-pass", None).unwrap();
+
+        let older = session
+            .create_note("Older Note", "Keep this pinned at top.", vec!["work".into()])
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let newer = session
+            .create_note("Newer Note", "Recent unpinned note.", vec!["work".into()])
+            .unwrap();
+
+        // Newer comes first before pinning.
+        assert_eq!(session.list_notes().unwrap()[0].id, newer.id);
+
+        // Pinning puts older above newer in both list and FTS5 search!
+        session.set_pinned(older.id, true).unwrap();
+        assert_eq!(session.list_notes().unwrap()[0].id, older.id);
+        assert!(session.list_notes().unwrap()[0].pinned);
+        assert_eq!(session.search_notes("note").unwrap()[0].id, older.id);
+
+        // Export all contains both active notes and pinned marker.
+        let dump = session.export_all_markdown().unwrap();
+        assert!(dump.contains("pinned: true"));
+        assert!(dump.contains("Older Note"));
+        assert!(dump.contains("Newer Note"));
+
+        // Soft delete moves note to Trash; restore brings it back cleanly.
+        session.delete_note(older.id).unwrap();
+        assert_eq!(session.list_notes().unwrap().len(), 1);
+        let trash = session.list_trash().unwrap();
+        assert_eq!(trash.len(), 1);
+        assert_eq!(trash[0].id, older.id);
+
+        let restored = session.restore_note(older.id).unwrap();
+        assert!(!restored.deleted);
+        assert_eq!(session.list_trash().unwrap().len(), 0);
+        assert_eq!(session.list_notes().unwrap().len(), 2);
+        assert_eq!(session.search_notes("pinned").unwrap().len(), 1);
+
+        // Backwards compatibility: pre-5A JSON without `pinned` deserializes with pinned = false.
+        let legacy_json = serde_json::json!({
+            "id": Uuid::new_v4(),
+            "title": "Legacy",
+            "tags": [],
+            "body": "Created before pinned existed",
+            "created_at": "2026-12-29T00:00:00Z",
+            "updated_at": "2026-12-29T00:00:00Z",
+            "deleted": false,
+            "content_hash": "abc"
+        });
+        let legacy: Note = serde_json::from_value(legacy_json).unwrap();
+        assert!(!legacy.pinned);
     }
 }

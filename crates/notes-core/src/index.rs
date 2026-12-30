@@ -42,7 +42,8 @@ impl SearchIndex {
                 title TEXT NOT NULL,
                 tags_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                snippet TEXT NOT NULL
+                snippet TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -90,13 +91,14 @@ impl SearchIndex {
 
         tx.execute(
             r#"
-            INSERT INTO notes_meta (id, title, tags_json, updated_at, snippet)
-            VALUES (?1, ?2, ?3, ?4, ?5)
+            INSERT INTO notes_meta (id, title, tags_json, updated_at, snippet, pinned)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 tags_json = excluded.tags_json,
                 updated_at = excluded.updated_at,
-                snippet = excluded.snippet
+                snippet = excluded.snippet,
+                pinned = excluded.pinned
             "#,
             params![
                 id_str,
@@ -104,6 +106,7 @@ impl SearchIndex {
                 tags_json,
                 note.updated_at.to_rfc3339(),
                 summary.snippet,
+                i32::from(note.pinned),
             ],
         )?;
 
@@ -125,7 +128,7 @@ impl SearchIndex {
         Ok(())
     }
 
-    /// Performs a ranked full-text search across title, tags, and body.
+    /// Performs a ranked full-text search across title, tags, and body (pinned first).
     pub fn search(&self, query: &str) -> Result<Vec<NoteSummary>> {
         let fts_query = build_fts_query(query);
         if fts_query.is_empty() {
@@ -134,11 +137,11 @@ impl SearchIndex {
 
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT m.id, m.title, m.tags_json, m.updated_at, m.snippet
+            SELECT m.id, m.title, m.tags_json, m.updated_at, m.snippet, m.pinned
             FROM notes_fts f
             INNER JOIN notes_meta m ON m.id = f.id
             WHERE notes_fts MATCH ?1
-            ORDER BY bm25(notes_fts, 0.0, 10.0, 5.0, 1.0), m.updated_at DESC
+            ORDER BY m.pinned DESC, bm25(notes_fts, 0.0, 10.0, 5.0, 1.0), m.updated_at DESC
             "#,
         )?;
 
@@ -148,12 +151,13 @@ impl SearchIndex {
             let tags_json: String = row.get(2)?;
             let updated_str: String = row.get(3)?;
             let snippet: String = row.get(4)?;
-            Ok((id_str, title, tags_json, updated_str, snippet))
+            let pinned: i32 = row.get(5)?;
+            Ok((id_str, title, tags_json, updated_str, snippet, pinned != 0))
         })?;
 
         let mut results = Vec::new();
         for row in rows {
-            let (id_str, title, tags_json, updated_str, snippet) = row?;
+            let (id_str, title, tags_json, updated_str, snippet, pinned) = row?;
             let id = Uuid::parse_str(&id_str)
                 .map_err(|e| NotesError::InvalidNoteFormat(format!("invalid UUID in index: {e}")))?;
             let tags: Vec<String> = serde_json::from_str(&tags_json)?;
@@ -169,6 +173,7 @@ impl SearchIndex {
                 tags,
                 updated_at,
                 snippet,
+                pinned,
             });
         }
 

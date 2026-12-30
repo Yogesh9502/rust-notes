@@ -70,6 +70,10 @@ pub struct CloudSettings {
     #[serde(default = "default_provider")]
     pub active_provider: String,
     #[serde(default)]
+    pub auto_sync_on_unlock: bool,
+    #[serde(default)]
+    pub auto_sync_on_save: bool,
+    #[serde(default)]
     pub koofr: KoofrSettings,
     #[serde(default)]
     pub b2: B2Settings,
@@ -83,6 +87,8 @@ impl Default for CloudSettings {
     fn default() -> Self {
         Self {
             active_provider: default_provider(),
+            auto_sync_on_unlock: false,
+            auto_sync_on_save: false,
             koofr: KoofrSettings::default(),
             b2: B2Settings::default(),
         }
@@ -335,11 +341,38 @@ async fn update_note(
 }
 
 #[tauri::command]
+async fn set_note_pinned(
+    state: State<'_, AppState>,
+    id: String,
+    pinned: bool,
+) -> Result<Note, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session.set_pinned(uuid, pinned).map_err(err_str)
+}
+
+#[tauri::command]
 async fn delete_note(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let uuid = Uuid::parse_str(&id).map_err(err_str)?;
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("Vault is locked.")?;
     session.delete_note(uuid).map_err(err_str)
+}
+
+#[tauri::command]
+async fn list_trash(state: State<'_, AppState>) -> Result<Vec<NoteSummary>, String> {
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session.list_trash().map_err(err_str)
+}
+
+#[tauri::command]
+async fn restore_note(state: State<'_, AppState>, id: String) -> Result<Note, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session.restore_note(uuid).map_err(err_str)
 }
 
 #[tauri::command]
@@ -349,6 +382,13 @@ async fn export_note_markdown(state: State<'_, AppState>, id: String) -> Result<
     let session = guard.as_ref().ok_or("Vault is locked.")?;
     let note = session.get_note(uuid).map_err(err_str)?;
     Ok(note.to_markdown())
+}
+
+#[tauri::command]
+async fn export_all_markdown(state: State<'_, AppState>) -> Result<String, String> {
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session.export_all_markdown().map_err(err_str)
 }
 
 #[tauri::command]
@@ -411,12 +451,16 @@ pub fn run() {
             login_from_cloud,
             lock_vault,
             list_notes,
+            list_trash,
             search_notes,
             get_note,
             create_note,
             update_note,
+            set_note_pinned,
             delete_note,
+            restore_note,
             export_note_markdown,
+            export_all_markdown,
             get_cloud_settings,
             save_cloud_settings,
             sync_now,
