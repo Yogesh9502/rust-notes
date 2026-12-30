@@ -154,6 +154,34 @@ impl VaultAccount {
         Ok(Self { dir, meta, key })
     }
 
+    /// Saves a downloaded `vault.meta.json` locally after verifying passphrase + optional salt.
+    /// Used when signing into an existing account on a new device (Windows / Android).
+    pub fn from_remote_meta(
+        vault_dir: impl AsRef<Path>,
+        meta: VaultMeta,
+        passphrase: &str,
+        user_salt: Option<&str>,
+    ) -> Result<Self> {
+        let dir = vault_dir.as_ref().to_path_buf();
+        let meta_path = dir.join(VAULT_META_FILE);
+        if meta_path.exists() {
+            return Err(NotesError::VaultAlreadyExists(dir.display().to_string()));
+        }
+
+        let salt = meta.decode_salt()?;
+        let verifier = BASE64.decode(&meta.verifier_b64)?;
+        let key = derive_key(passphrase, &salt, user_salt, meta.kdf_params)?;
+        let check = decrypt_with_key(&verifier, &key)?;
+        if check.as_slice() != VERIFIER_SENTINEL {
+            return Err(NotesError::InvalidCredentials);
+        }
+
+        fs::create_dir_all(dir.join("notes"))?;
+        fs::write(&meta_path, serde_json::to_string_pretty(&meta)?)?;
+
+        Ok(Self { dir, meta, key })
+    }
+
     /// Reads `vault.meta.json` without unlocking (useful for showing account info or salt hints).
     pub fn read_meta(vault_dir: impl AsRef<Path>) -> Result<VaultMeta> {
         let meta_path = vault_dir.as_ref().join(VAULT_META_FILE);

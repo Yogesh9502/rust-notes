@@ -45,6 +45,21 @@ pub enum NotesError {
 
     #[error("passphrase must be at least 8 characters")]
     WeakPassphrase,
+
+    #[error("cloud sync error ({provider}): {message}")]
+    Sync { provider: String, message: String },
+
+    #[error("remote object not found: {0}")]
+    RemoteNotFound(String),
+
+    #[error("cloud account mismatch: local account {local_id} does not match remote account {remote_id}")]
+    AccountMismatch { local_id: Uuid, remote_id: Uuid },
+
+    #[error("invalid URL: {0}")]
+    InvalidUrl(#[from] url::ParseError),
+
+    #[error("HTTP error: {0}")]
+    Http(#[from] reqwest::Error),
 }
 
 pub type Result<T> = std::result::Result<T, NotesError>;

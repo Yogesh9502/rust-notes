@@ -8,6 +8,7 @@ pub mod error;
 pub mod index;
 pub mod model;
 pub mod store;
+pub mod sync;
 pub mod vault;
 
 use std::path::Path;
@@ -20,15 +21,19 @@ pub use crate::{
     index::SearchIndex,
     model::{normalize_tags, Note, NoteSummary},
     store::NoteStore,
+    sync::{
+        clone_vault_from_cloud, sync_vault, CloudSync, RemoteObject, S3Config, S3Sync, SyncReport,
+        WebDavConfig, WebDavSync,
+    },
     vault::{VaultAccount, VaultMeta},
 };
 
 /// High-level unlocked session combining an account vault, encrypted store,
 /// and ephemeral in-memory FTS5 search index.
 pub struct VaultSession {
-    account: VaultAccount,
-    store: NoteStore,
-    index: SearchIndex,
+    pub(crate) account: VaultAccount,
+    pub(crate) store: NoteStore,
+    pub(crate) index: SearchIndex,
 }
 
 impl VaultSession {

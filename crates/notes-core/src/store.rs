@@ -87,4 +87,41 @@ impl NoteStore {
         fs::write(dest, note.to_markdown())?;
         Ok(())
     }
+
+    /// Lists all note UUIDs present on disk as encrypted `.rnote` files (including tombstones).
+    pub fn list_ids(&self) -> Result<Vec<Uuid>> {
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(&self.notes_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some(ENCRYPTED_NOTE_EXT) {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if let Ok(id) = Uuid::parse_str(stem) {
+                    ids.push(id);
+                }
+            }
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
+    /// Reads the raw encrypted `.rnote` bytes without decrypting (used for cloud upload).
+    pub fn load_raw(&self, id: Uuid) -> Result<Vec<u8>> {
+        let path = self.note_path(id);
+        if !path.exists() {
+            return Err(NotesError::NoteNotFound(id));
+        }
+        Ok(fs::read(path)?)
+    }
+
+    /// Atomically writes already-encrypted `.rnote` bytes received from cloud storage.
+    pub fn save_raw(&self, id: Uuid, blob: &[u8]) -> Result<()> {
+        let final_path = self.note_path(id);
+        let tmp_path = self.notes_dir.join(format!("{}.{}.tmp", id, Uuid::new_v4()));
+        fs::write(&tmp_path, blob)?;
+        fs::rename(&tmp_path, &final_path)?;
+        Ok(())
+    }
 }

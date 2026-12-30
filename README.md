@@ -41,6 +41,22 @@ cargo run -p notes-cli -- export <NOTE_UUID> ./backup.md
 
 > For quick scripting, you can also pass `NOTES_PASSPHRASE` and `NOTES_USER_SALT` environment variables instead of interactive prompts.
 
+## Cloud Sync & Multi-Device Login
+
+Supports both **Koofr (WebDAV, 10 GB free)** and **Backblaze B2 (S3, 10 GB free)** with zero-knowledge client-side encryption:
+
+```powershell
+# Koofr WebDAV (set once in your terminal)
+$env:KOOFR_EMAIL="you@example.com"
+$env:KOOFR_APP_PASSWORD="your-webdav-app-password"
+
+# Sync existing vault to Koofr (or use --provider b2 for Backblaze B2)
+cargo run -p notes-cli -- sync --provider koofr
+
+# Sign into an existing account on a second device (downloads vault.meta.json + all notes)
+cargo run -p notes-cli -- --vault ./vault-device2 login --account "you@example.com" --provider koofr
+```
+
 ## Device & Cloud Setup
 
 See [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) for step-by-step instructions covering:
