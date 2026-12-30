@@ -23,7 +23,9 @@
   let draftTitle = $state("");
   let draftTags = $state("");
   let draftBody = $state("");
-  let editorMode = $state<EditorMode>("split");
+  let editorMode = $state<EditorMode>(
+    typeof window !== "undefined" && window.innerWidth <= 780 ? "edit" : "split",
+  );
   let mobileEditing = $state(false);
 
   let saveLabel = $state("Saved encrypted");
@@ -45,6 +47,27 @@
 
   $effect(() => {
     init();
+  });
+
+  $effect(() => {
+    function onKeydown(e: KeyboardEvent) {
+      if (!status?.unlocked) return;
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod) return;
+      const key = e.key.toLowerCase();
+      if (key === "n") {
+        e.preventDefault();
+        void createNewNote();
+      } else if (key === "s") {
+        e.preventDefault();
+        void flushSave();
+      } else if (key === "k") {
+        e.preventDefault();
+        document.getElementById("search-notes-input")?.focus();
+      }
+    }
+    window.addEventListener("keydown", onKeydown);
+    return () => window.removeEventListener("keydown", onKeydown);
   });
 
   async function init() {
@@ -434,7 +457,7 @@
               </button>
               <button
                 type="button"
-                class={{ active: editorMode === "split" }}
+                class={["split-tab", { active: editorMode === "split" }]}
                 onclick={() => (editorMode = "split")}
               >
                 Split

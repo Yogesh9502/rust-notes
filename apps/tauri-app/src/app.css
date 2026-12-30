@@ -795,8 +795,16 @@ button:disabled {
   padding-top: 4px;
 }
 
-/* Mobile / narrow window layout (also ready for Android Phase 4!) */
+/* Mobile / narrow window layout (Android Phase 4) */
 @media (max-width: 780px) {
+  html,
+  body,
+  #app,
+  .gate-backdrop,
+  .workspace {
+    height: 100dvh;
+  }
+
   .workspace {
     grid-template-columns: 1fr;
   }
@@ -811,6 +819,38 @@ button:disabled {
 
   .mobile-back {
     display: inline-flex;
+    padding-left: 4px;
+    padding-right: 6px;
+  }
+
+  .btn,
+  .icon-btn {
+    min-height: 38px;
+  }
+
+  .icon-btn {
+    min-width: 38px;
+  }
+
+  .editor-toolbar {
+    height: auto;
+    min-height: 54px;
+    padding: 6px 10px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .editor-toolbar .segmented {
+    width: auto !important;
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .split-tab {
+    display: none;
+  }
+
+  .save-badge {
+    display: none;
   }
 
   .editor-body-wrap.split {
@@ -821,11 +861,15 @@ button:disabled {
     display: none;
   }
 
-  .editor-header,
+  .editor-header {
+    padding: 14px 16px 8px;
+  }
+
   .markdown-textarea,
   .markdown-preview {
     padding-left: 16px;
     padding-right: 16px;
+    font-size: 15px;
   }
 
   .title-input {
@@ -834,5 +878,9 @@ button:disabled {
 
   .field-row {
     grid-template-columns: 1fr;
+  }
+
+  .modal-card {
+    padding: 18px;
   }
 }

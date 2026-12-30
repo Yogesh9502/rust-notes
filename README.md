@@ -78,6 +78,10 @@ Features included:
 - **Cloud Settings**: Switch between **Koofr (WebDAV)** and **Backblaze B2 (S3)** with one-click sync
 - **Mobile-ready layout**: Responsive sidebar/editor + `#[cfg_attr(mobile, tauri::mobile_entry_point)]` ready for Phase 4 Android
 
+## Phase 4 — Android App (.apk) & Automated Builds
+
+See [docs/ANDROID_GUIDE.md](docs/ANDROID_GUIDE.md) for installing the `.apk` on your Android phone and syncing with Windows (no Android Studio needed when downloading from **GitHub Actions → Build Windows & Android**).
+
 ## Device & Cloud Setup
 
 See [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) for step-by-step instructions covering:
