@@ -169,15 +169,18 @@ fn build_backend(settings: &CloudSettings, provider_override: Option<&str>) -> R
 fn build_status(vault_dir: &PathBuf, unlocked: bool) -> VaultStatusDto {
     let vault_dir_str = vault_dir.display().to_string();
     match VaultAccount::read_meta(vault_dir) {
-        Ok(meta) => VaultStatusDto {
-            exists: true,
-            unlocked,
-            vault_dir: vault_dir_str,
-            account_label: Some(meta.account_label),
-            account_id: Some(meta.account_id.to_string()),
-            cloud_prefix: Some(meta.cloud_prefix()),
-            has_user_salt: meta.has_user_salt,
-        },
+        Ok(meta) => {
+            let cloud_prefix = meta.cloud_prefix();
+            VaultStatusDto {
+                exists: true,
+                unlocked,
+                vault_dir: vault_dir_str,
+                account_label: Some(meta.account_label),
+                account_id: Some(meta.account_id.to_string()),
+                cloud_prefix: Some(cloud_prefix),
+                has_user_salt: meta.has_user_salt,
+            }
+        }
         Err(_) => VaultStatusDto {
             exists: false,
             unlocked: false,
