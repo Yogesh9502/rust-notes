@@ -334,8 +334,8 @@ button:disabled {
 .brand-mark {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
-  background: var(--accent);
+  border-radius: 8px;
+  background: transparent;
   color: var(--accent-ink);
   display: grid;
   place-items: center;
@@ -344,6 +344,14 @@ button:disabled {
   letter-spacing: -0.02em;
   flex-shrink: 0;
   box-shadow: var(--shadow-xs);
+  overflow: hidden;
+}
+
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .brand-title {

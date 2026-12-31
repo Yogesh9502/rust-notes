@@ -1,5 +1,6 @@
 <script lang="ts">
   import jsQR from "jsqr";
+  import logoUrl from "../assets/logo.png";
   import { api } from "./api";
   import Icon from "./Icon.svelte";
   import PasswordInput from "./PasswordInput.svelte";
@@ -211,7 +212,9 @@
   <div class="gate-card">
     <div class="gate-header">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">RN</div>
+        <div class="brand-mark" aria-hidden="true">
+          <img src={logoUrl} alt="" />
+        </div>
         <div>
           <div style="display:flex;align-items:center;gap:7px;">
             <h1 class="brand-title">Rust Notes</h1>

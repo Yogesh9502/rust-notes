@@ -6,6 +6,11 @@ All notable changes to **Rust Notes** follow [Semantic Versioning](https://semve
 - **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
 - **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
 
+## v1.4.1 — 2026-12-31
+
+### Changed
+- **Custom Rust Notes Logo Everywhere**: Applied the new rust-gradient **Rust notes** logo across Windows (`.exe` / `.msi` / taskbar with smooth rounded corners), Android (adaptive launcher icon with seamless edge-to-edge gradient & circular safe-zone framing), web favicon, lock screen, and sidebar brand mark.
+
 ## v1.4.0 — 2026-12-31
 
 ### Added & Improved

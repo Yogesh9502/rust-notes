@@ -1,6 +1,7 @@
 <script lang="ts">
   import DOMPurify from "dompurify";
   import { marked } from "marked";
+  import logoUrl from "./assets/logo.png";
   import { api } from "./lib/api";
   import CloudModal from "./lib/CloudModal.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
@@ -1221,7 +1222,9 @@
     <aside class="sidebar" aria-label="Notes sidebar">
       <div class="sidebar-top">
         <div class="brand">
-          <div class="brand-mark" aria-hidden="true">RN</div>
+          <div class="brand-mark" aria-hidden="true">
+            <img src={logoUrl} alt="" />
+          </div>
           <div class="brand-text">
             <h1 class="brand-title" style="font-size:15.5px;">Rust Notes</h1>
             {#if appInfo}

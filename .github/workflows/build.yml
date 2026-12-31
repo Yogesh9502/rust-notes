@@ -111,12 +111,17 @@ jobs:
       - name: Install frontend dependencies
         working-directory: apps/tauri-app
         run: npm ci
-      - name: Initialize Android project & patch soft-keyboard resize
+      - name: Initialize Android project & patch soft-keyboard resize + icons
         working-directory: apps/tauri-app
         shell: bash
         run: |
           if [ ! -d src-tauri/gen/android ]; then
             npm run tauri -- android init --ci --skip-targets-install
+          fi
+          npm run tauri -- icon src-tauri/icons/icon-manifest.json
+          BG_XML="src-tauri/gen/android/app/src/main/res/values/ic_launcher_background.xml"
+          if [ -f "$BG_XML" ]; then
+            sed -i 's/#FFFFFF/#894944/gi' "$BG_XML"
           fi
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           if ! grep -q 'windowSoftInputMode' "$MANIFEST"; then
