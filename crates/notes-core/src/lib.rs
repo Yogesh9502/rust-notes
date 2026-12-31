@@ -233,6 +233,32 @@ impl VaultSession {
         Ok(note)
     }
 
+    /// Permanently deletes a trashed note from local disk and version history,
+    /// and marks it purged in `sync_state.json` so cloud sync removes remote copies too.
+    pub fn purge_note(&mut self, id: Uuid) -> Result<()> {
+        let note = self.store.load(id, self.account.master_key())?;
+        if !note.deleted {
+            return Err(NotesError::InvalidNoteFormat(
+                "move the note to Trash before permanently deleting it".into(),
+            ));
+        }
+        self.store.delete_permanent(id)?;
+        let _ = self.history.delete_all(id);
+        self.index.remove(id)?;
+        sync::SyncState::mark_purged(&self.account.dir, id)?;
+        Ok(())
+    }
+
+    /// Permanently deletes every note currently in Trash and returns the count removed.
+    pub fn empty_trash(&mut self) -> Result<usize> {
+        let ids: Vec<Uuid> = self.list_trash()?.into_iter().map(|s| s.id).collect();
+        let count = ids.len();
+        for id in ids {
+            self.purge_note(id)?;
+        }
+        Ok(count)
+    }
+
     /// Lists summaries for all non-deleted notes (pinned first, then newest edit).
     pub fn list_notes(&self) -> Result<Vec<NoteSummary>> {
         let mut notes = self.store.load_all(self.account.master_key(), false)?;
@@ -613,5 +639,41 @@ mod tests {
         let restored = session.restore_note_snapshot(n.id, &hist[0].id).unwrap();
         assert_eq!(restored.body, "Original body v1");
         assert_eq!(session.list_note_history(n.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn v1_6_purge_note_and_empty_trash() {
+        let dir = tempdir().unwrap();
+        let mut session =
+            VaultSession::create(dir.path(), "purge@notes.local", "super-secret-pass", None)
+                .unwrap();
+
+        let n1 = session.create_note("Keep", "stay alive", vec![]).unwrap();
+        let n2 = session.create_note("Trash A", "old draft", vec![]).unwrap();
+        let n3 = session.create_note("Trash B", "another draft", vec![]).unwrap();
+        session
+            .update_note(n2.id, None, Some("old draft v2".into()), None)
+            .unwrap();
+
+        // Active notes cannot be purged directly without moving to Trash first.
+        assert!(session.purge_note(n1.id).is_err());
+
+        session.delete_note(n2.id).unwrap();
+        session.delete_note(n3.id).unwrap();
+        assert_eq!(session.list_trash().unwrap().len(), 2);
+
+        // Permanently delete single trashed note + verify .rnote, history, and purged marker.
+        session.purge_note(n2.id).unwrap();
+        assert!(!dir.path().join("notes").join(format!("{}.rnote", n2.id)).exists());
+        assert!(!dir.path().join("history").join(n2.id.to_string()).exists());
+        let st = sync::SyncState::load(dir.path()).unwrap();
+        assert!(st.purged.contains(&n2.id));
+        assert_eq!(session.list_trash().unwrap().len(), 1);
+
+        // Empty remaining Trash.
+        assert_eq!(session.empty_trash().unwrap(), 1);
+        assert!(session.list_trash().unwrap().is_empty());
+        assert_eq!(session.list_notes().unwrap().len(), 1);
+        assert_eq!(session.list_notes().unwrap()[0].id, n1.id);
     }
 }

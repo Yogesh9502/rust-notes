@@ -40,6 +40,9 @@ pub struct SyncState {
     pub hashes: BTreeMap<Uuid, String>,
     #[serde(default)]
     pub etags: BTreeMap<Uuid, String>,
+    /// UUIDs permanently deleted from Trash so cloud sync removes remote copies instead of re-downloading.
+    #[serde(default)]
+    pub purged: BTreeSet<Uuid>,
 }
 
 impl SyncState {
@@ -56,6 +59,14 @@ impl SyncState {
         let path = vault_dir.join(SYNC_STATE_FILE);
         fs::write(path, serde_json::to_string_pretty(self)?)?;
         Ok(())
+    }
+
+    pub fn mark_purged(vault_dir: &Path, id: Uuid) -> Result<()> {
+        let mut state = Self::load(vault_dir)?;
+        state.hashes.remove(&id);
+        state.etags.remove(&id);
+        state.purged.insert(id);
+        state.save(vault_dir)
     }
 }
 
@@ -224,6 +235,19 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
         let in_local = local_ids.contains(&id);
         let in_remote = remote_ids.contains(&id);
         let file_name = format!("{id}.{ENCRYPTED_NOTE_EXT}");
+
+        if state.purged.contains(&id) {
+            if in_remote {
+                backend.delete(&prefix, &file_name).await?;
+            }
+            if in_local {
+                let _ = session.store.delete_permanent(id);
+                let _ = session.index.remove(id);
+            }
+            state.hashes.remove(&id);
+            state.etags.remove(&id);
+            continue;
+        }
 
         match (in_local, in_remote) {
             (true, false) => {

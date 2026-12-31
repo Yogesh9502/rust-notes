@@ -124,6 +124,7 @@ jobs:
             sed -i 's/#FFFFFF/#894944/gi' "$BG_XML"
           fi
           cp -v src-tauri/android-patch/*.kt src-tauri/gen/android/app/src/main/java/com/rustnotes/app/
+          cp -v src-tauri/android-patch/proguard-rules.pro src-tauri/gen/android/app/proguard-rules.pro
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           if ! grep -q 'windowSoftInputMode' "$MANIFEST"; then
             sed -i 's/android:name=".MainActivity"/android:name=".MainActivity"\n            android:windowSoftInputMode="adjustResize"/' "$MANIFEST"
@@ -142,15 +143,39 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
-            echo "Building signed release ARM64 APK..."
+            echo "Building permanently signed release ARM64 APK..."
             KS_PATH="$RUNNER_TEMP/release.keystore"
             echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
             cat > src-tauri/gen/android/keystore.properties <<EOF
-          password=$ANDROID_KEYSTORE_PASSWORD
+          storePassword=$ANDROID_KEYSTORE_PASSWORD
           keyAlias=$ANDROID_KEY_ALIAS
           keyPassword=${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}
           storeFile=$KS_PATH
           EOF
+            python3 - <<'PY'
+          from pathlib import Path
+          p = Path("src-tauri/gen/android/app/build.gradle.kts")
+          txt = p.read_text()
+          if "signingConfigs" not in txt:
+              ks_block = '''
+          val keystoreProperties = Properties().apply {
+              val propFile = rootProject.file("keystore.properties")
+              if (propFile.exists()) {
+                  propFile.inputStream().use { load(it) }
+              }
+          }
+          '''
+              txt = txt.replace('android {', ks_block + '\nandroid {\n    signingConfigs {\n        val sf = keystoreProperties.getProperty("storeFile")\n        if (!sf.isNullOrBlank()) {\n            create("release") {\n                storeFile = file(sf)\n                storePassword = keystoreProperties.getProperty("storePassword") ?: ""\n                keyAlias = keystoreProperties.getProperty("keyAlias") ?: ""\n                keyPassword = keystoreProperties.getProperty("keyPassword") ?: ""\n            }\n        }\n    }', 1)
+              txt = txt.replace(
+                  'getByName("release") {',
+                  'getByName("release") {\n            signingConfig = signingConfigs.findByName("release")',
+                  1,
+              )
+              p.write_text(txt)
+              print("Patched build.gradle.kts with release signingConfig.")
+          PY
+            CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+            CARGO_PROFILE_RELEASE_STRIP=symbols \
             npm run tauri -- android build --apk --target aarch64
           else
             echo "No release keystore secrets configured — building compact debug ARM64 APK."
@@ -159,18 +184,24 @@ jobs:
             CARGO_PROFILE_DEV_STRIP=symbols \
             npm run tauri -- android build --apk --debug --target aarch64
           fi
-      - name: Rename APK to clean release name
+      - name: Rename APK to clean release name & verify signature
         shell: bash
         run: |
           VERSION="$(node -p "require('./apps/tauri-app/src-tauri/tauri.conf.json').version")"
           mkdir -p apps/tauri-app/src-tauri/android-dist
-          SRC_APK="$(find apps/tauri-app/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          SRC_APK="$(find apps/tauri-app/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' ! -name '*unsigned*' | head -n 1)"
           if [ -z "$SRC_APK" ]; then
-            echo "No APK found!" >&2
+            echo "No signed APK found!" >&2
+            find apps/tauri-app/src-tauri/gen/android/app/build/outputs/apk -type f >&2 || true
             exit 1
           fi
-          cp -v "$SRC_APK" "apps/tauri-app/src-tauri/android-dist/Rust-Notes-v${VERSION}-android.apk"
+          DEST_APK="apps/tauri-app/src-tauri/android-dist/Rust-Notes-v${VERSION}-android.apk"
+          cp -v "$SRC_APK" "$DEST_APK"
           ls -lh apps/tauri-app/src-tauri/android-dist/
+          APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$DEST_APK" | grep -E "Signer #1 certificate SHA-256|Signer #1 certificate DN"
+          fi
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:

@@ -117,6 +117,11 @@
   );
   let mobileEditing = $state(false);
 
+  const DRAFT_NOTE_ID = "__draft__";
+  let isNewDraft = $state(false);
+  let editorAnimKey = $state(0);
+  let confirmPurgeId = $state<string | null>(null);
+  let confirmEmptyTrash = $state(false);
   let isSaving = $state(false);
   let saveLabel = $state("Encrypted locally");
   let confirmDelete = $state(false);
@@ -408,11 +413,14 @@
     clearTimeout(autoSyncTimer);
     clearTimeout(idleTimer);
     if (!openResync) {
-      await flushSave();
+      await flushSave(true);
     } else {
       clearTimeout(saveTimer);
     }
     activeNote = null;
+    isNewDraft = false;
+    confirmPurgeId = null;
+    confirmEmptyTrash = false;
     backlinks = [];
     notes = [];
     trash = [];
@@ -439,7 +447,7 @@
     notes = activeList;
     trash = trashList;
     attachments = attList;
-    if (activeNote) {
+    if (activeNote && !isNewDraft) {
       void loadBacklinks(activeNote.id);
     }
   }
@@ -731,9 +739,11 @@
   }
 
   async function openNote(id: string) {
-    await flushSave();
+    await flushSave(true);
     const note = await api.getNote(id);
+    isNewDraft = false;
     activeNote = note;
+    editorAnimKey += 1;
     draftTitle = note.title;
     draftFolder = note.folder ?? "";
     draftTags = [...note.tags];
@@ -746,30 +756,73 @@
     await loadBacklinks(note.id);
   }
 
+  function hasDraftContent(): boolean {
+    return (
+      draftTitle.trim().length > 0 ||
+      draftBody.trim().length > 0 ||
+      draftTags.length > 0
+    );
+  }
+
   async function createNewNote(template?: NoteTemplate) {
     showTemplateMenu = false;
-    await flushSave();
+    await flushSave(true);
     sidebarTab = "notes";
-    const built = template ? template.build() : { title: "Untitled note", body: "", tags: [] };
-    const tags = activeTag
-      ? [...new Set([...built.tags, activeTag])].sort()
-      : built.tags;
-    let created = await api.createNote(built.title, built.body, tags);
-    if (activeFolder && activeFolder !== UNFILED_FOLDER) {
-      created = await api.setNoteFolder(created.id, activeFolder);
+    const built = template && template.id !== "blank" ? template.build() : null;
+    const preTags = activeTag
+      ? [...new Set([...(built?.tags ?? []), activeTag])].sort()
+      : (built?.tags ?? []);
+    const preFolder = activeFolder && activeFolder !== UNFILED_FOLDER ? activeFolder : "";
+
+    // Named templates have real content so create immediately; blank notes stay an
+    // unsaved in-memory draft until the user actually types something!
+    if (built) {
+      let created = await api.createNote(built.title, built.body, preTags);
+      if (preFolder) {
+        created = await api.setNoteFolder(created.id, preFolder);
+      }
+      isNewDraft = false;
+      activeNote = created;
+      editorAnimKey += 1;
+      draftTitle = created.title;
+      draftFolder = created.folder ?? "";
+      draftTags = [...created.tags];
+      tagInput = "";
+      draftBody = created.body;
+      backlinks = [];
+      isSaving = false;
+      saveLabel = "Encrypted locally";
+      confirmDelete = false;
+      mobileEditing = true;
+      await refreshNotes();
+      return;
     }
-    activeNote = created;
-    draftTitle = created.title;
-    draftFolder = created.folder ?? "";
-    draftTags = [...created.tags];
+
+    const nowIso = new Date().toISOString();
+    isNewDraft = true;
+    activeNote = {
+      id: DRAFT_NOTE_ID,
+      title: "",
+      folder: preFolder || null,
+      tags: preTags,
+      body: "",
+      created_at: nowIso,
+      updated_at: nowIso,
+      deleted: false,
+      pinned: false,
+      content_hash: "",
+    };
+    editorAnimKey += 1;
+    draftTitle = "";
+    draftFolder = preFolder;
+    draftTags = preTags;
     tagInput = "";
-    draftBody = created.body;
+    draftBody = "";
     backlinks = [];
     isSaving = false;
-    saveLabel = "Encrypted locally";
+    saveLabel = "Draft (not saved yet)";
     confirmDelete = false;
     mobileEditing = true;
-    await refreshNotes();
   }
 
   function addTagFromInput() {
@@ -797,6 +850,12 @@
 
   async function commitFolder() {
     if (!activeNote) return;
+    if (isNewDraft) {
+      if (hasDraftContent()) {
+        await flushSave(false);
+      }
+      return;
+    }
     const cleaned = draftFolder.trim().replace(/^\/+|\/+$/g, "") || null;
     if ((activeNote.folder ?? null) === cleaned) return;
     try {
@@ -812,12 +871,18 @@
 
   function scheduleSave() {
     if (!activeNote) return;
+    if (isNewDraft && !hasDraftContent() && !tagInput.trim()) {
+      isSaving = false;
+      saveLabel = "Draft (not saved yet)";
+      clearTimeout(saveTimer);
+      return;
+    }
     isSaving = true;
     saveLabel = "Saving…";
     confirmDelete = false;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      void flushSave();
+      void flushSave(false);
     }, 450);
   }
 
@@ -831,7 +896,7 @@
     }, 4000);
   }
 
-  async function flushSave() {
+  async function flushSave(discardIfEmpty = false) {
     if (!activeNote) return;
     clearTimeout(saveTimer);
     saveTimer = undefined;
@@ -841,6 +906,46 @@
     }
 
     const cleanedFolder = draftFolder.trim().replace(/^\/+|\/+$/g, "") || null;
+
+    if (isNewDraft) {
+      if (!hasDraftContent()) {
+        isSaving = false;
+        if (discardIfEmpty) {
+          activeNote = null;
+          isNewDraft = false;
+          backlinks = [];
+          confirmDelete = false;
+          saveLabel = "Encrypted locally";
+        } else {
+          saveLabel = "Draft (not saved yet)";
+        }
+        return;
+      }
+
+      try {
+        const title = draftTitle.trim() || "Untitled note";
+        let created = await api.createNote(title, draftBody, draftTags);
+        if (cleanedFolder) {
+          created = await api.setNoteFolder(created.id, cleanedFolder);
+        }
+        isNewDraft = false;
+        activeNote = created;
+        draftTitle = draftTitle.trim() ? created.title : "";
+        draftFolder = created.folder ?? "";
+        draftTags = [...created.tags];
+        isSaving = false;
+        saveLabel = "Encrypted locally";
+        hasUnsyncedEdits = true;
+        await refreshNotes();
+        scheduleAutoSync();
+      } catch (err) {
+        isSaving = false;
+        saveLabel = "Save error";
+        showToast(`Save failed: ${String(err)}`, true);
+      }
+      return;
+    }
+
     const folderChanged = (activeNote.folder ?? null) !== cleanedFolder;
     const title = draftTitle.trim() || "Untitled note";
     const changed =
@@ -883,7 +988,16 @@
 
   async function togglePin() {
     if (!activeNote) return;
-    await flushSave();
+    if (isNewDraft) {
+      if (!hasDraftContent()) {
+        showToast("Type something first to pin this note.");
+        return;
+      }
+      await flushSave(false);
+      if (isNewDraft || !activeNote) return;
+    } else {
+      await flushSave(false);
+    }
     const updated = await api.setNotePinned(activeNote.id, !activeNote.pinned);
     activeNote = updated;
     await refreshNotes();
@@ -893,6 +1007,16 @@
 
   async function handleDelete() {
     if (!activeNote) return;
+    if (isNewDraft) {
+      clearTimeout(saveTimer);
+      activeNote = null;
+      isNewDraft = false;
+      backlinks = [];
+      confirmDelete = false;
+      mobileEditing = false;
+      showToast("Empty draft discarded.");
+      return;
+    }
     if (!confirmDelete) {
       confirmDelete = true;
       return;
@@ -911,9 +1035,13 @@
 
   async function handleRestore(id: string) {
     const restored = await api.restoreNote(id);
+    confirmPurgeId = null;
+    confirmEmptyTrash = false;
     await refreshNotes();
     sidebarTab = "notes";
+    isNewDraft = false;
     activeNote = restored;
+    editorAnimKey += 1;
     draftTitle = restored.title;
     draftFolder = restored.folder ?? "";
     draftTags = [...restored.tags];
@@ -924,6 +1052,43 @@
     await loadBacklinks(restored.id);
     showToast("Note restored from Trash.");
     scheduleAutoSync();
+  }
+
+  async function handlePurge(id: string) {
+    if (confirmPurgeId !== id) {
+      confirmPurgeId = id;
+      confirmEmptyTrash = false;
+      return;
+    }
+    try {
+      await api.purgeNote(id);
+      confirmPurgeId = null;
+      hasUnsyncedEdits = true;
+      await refreshNotes();
+      showToast("Deleted forever.");
+      scheduleAutoSync();
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  }
+
+  async function handleEmptyTrash() {
+    if (!confirmEmptyTrash) {
+      confirmEmptyTrash = true;
+      confirmPurgeId = null;
+      return;
+    }
+    try {
+      const removed = await api.emptyTrash();
+      confirmEmptyTrash = false;
+      confirmPurgeId = null;
+      hasUnsyncedEdits = true;
+      await refreshNotes();
+      showToast(`Permanently deleted ${removed} note${removed === 1 ? "" : "s"}.`);
+      scheduleAutoSync();
+    } catch (err) {
+      showToast(String(err), true);
+    }
   }
 
   function insertMarkdown(prefix: string, suffix = "", placeholder = "text") {
@@ -1025,7 +1190,16 @@
 
   async function handleExport() {
     if (!activeNote) return;
-    await flushSave();
+    if (isNewDraft) {
+      if (!hasDraftContent()) {
+        showToast("Type something first to export this note.");
+        return;
+      }
+      await flushSave(false);
+      if (isNewDraft || !activeNote) return;
+    } else {
+      await flushSave(false);
+    }
     const md = await api.exportNoteMarkdown(activeNote.id);
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
@@ -1048,7 +1222,11 @@
 
   async function handleDuplicate() {
     if (!activeNote) return;
-    await flushSave();
+    if (isNewDraft) {
+      showToast("Save this draft first by typing a note.");
+      return;
+    }
+    await flushSave(false);
     try {
       const copy = await api.duplicateNote(activeNote.id);
       activeNote = copy;
@@ -1123,7 +1301,7 @@
       hasUnsyncedEdits = false;
       lastSyncedAt = new Date().toISOString();
       await refreshNotes();
-      if (activeNote) {
+      if (activeNote && !isNewDraft) {
         try {
           const refreshed = await api.getNote(activeNote.id);
           activeNote = refreshed;
@@ -1527,16 +1705,47 @@
         {:else if trash.length === 0}
           <div class="sidebar-empty">Trash is empty.</div>
         {:else}
+          <div class="trash-header-bar">
+            <span class="trash-count tab-num">{trash.length} in Trash</span>
+            <button
+              type="button"
+              class={["btn", confirmEmptyTrash ? "btn-danger-solid" : "btn-ghost danger-text"]}
+              onclick={handleEmptyTrash}
+            >
+              <Icon name="trash" size={13} />
+              <span>{confirmEmptyTrash ? `Confirm (${trash.length})` : "Empty Trash"}</span>
+            </button>
+          </div>
           {#each trash as t (t.id)}
-            <div class="trash-item">
+            <div class="trash-item anim-list-item">
               <div class="trash-item-info">
                 <span class="note-item-title">{t.title || "Untitled note"}</span>
                 <span class="note-item-meta tab-num">{formatRelative(t.updated_at)}</span>
               </div>
-              <button type="button" class="btn btn-secondary" onclick={() => handleRestore(t.id)}>
-                <Icon name="restore" size={14} />
-                Restore
-              </button>
+              <div class="trash-item-actions">
+                <button
+                  type="button"
+                  class="btn btn-secondary trash-action-btn"
+                  title="Restore note"
+                  onclick={() => handleRestore(t.id)}
+                >
+                  <Icon name="restore" size={13} />
+                  <span>Restore</span>
+                </button>
+                <button
+                  type="button"
+                  class={["icon-btn trash-purge-btn", { armed: confirmPurgeId === t.id }]}
+                  title={confirmPurgeId === t.id ? "Tap again to delete forever" : "Delete forever"}
+                  aria-label={confirmPurgeId === t.id ? "Confirm permanent delete" : "Delete forever"}
+                  onclick={() => handlePurge(t.id)}
+                >
+                  {#if confirmPurgeId === t.id}
+                    <span class="purge-confirm-label">Sure?</span>
+                  {:else}
+                    <Icon name="trash" size={14} />
+                  {/if}
+                </button>
+              </div>
             </div>
           {/each}
         {/if}
@@ -1722,7 +1931,7 @@
               type="button"
               class="btn btn-ghost mobile-back"
               onclick={async () => {
-                await flushSave();
+                await flushSave(true);
                 mobileEditing = false;
               }}
             >
@@ -1953,7 +2162,11 @@
                     class="more-item"
                     onclick={async () => {
                       showMoreMenu = false;
-                      await flushSave();
+                      if (isNewDraft) {
+                        showToast("Save this draft first by typing a note.");
+                        return;
+                      }
+                      await flushSave(false);
                       showHistoryModal = true;
                     }}
                   >
@@ -2013,8 +2226,13 @@
                   <button
                     type="button"
                     role="menuitem"
-                    class={["more-item danger", { armed: confirmDelete }]}
+                    class={["more-item danger", { armed: confirmDelete && !isNewDraft }]}
                     onclick={async () => {
+                      if (isNewDraft) {
+                        showMoreMenu = false;
+                        await handleDelete();
+                        return;
+                      }
                       if (!confirmDelete) {
                         confirmDelete = true;
                         return;
@@ -2024,7 +2242,15 @@
                     }}
                   >
                     <Icon name="trash" size={14} />
-                    <span>{confirmDelete ? "Tap again to Delete" : "Move to Trash"}</span>
+                    <span>
+                      {#if isNewDraft}
+                        Discard Draft
+                      {:else if confirmDelete}
+                        Tap again to Delete
+                      {:else}
+                        Move to Trash
+                      {/if}
+                    </span>
                   </button>
                 </div>
               {/if}
@@ -2033,14 +2259,16 @@
         </div>
 
         <div class="editor-header">
-          <input
-            id="note-title-input"
-            class="title-input"
-            type="text"
-            placeholder="Note title"
-            bind:value={draftTitle}
-            oninput={scheduleSave}
-          />
+          {#key editorAnimKey}
+            <input
+              id="note-title-input"
+              class="title-input anim-note-enter"
+              type="text"
+              placeholder="Note title"
+              bind:value={draftTitle}
+              oninput={scheduleSave}
+            />
+          {/key}
           <div class="meta-editor-row">
             <div class="folder-editor" aria-label="Note folder">
               <Icon name="folder" size={13} />

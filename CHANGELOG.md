@@ -6,6 +6,16 @@ All notable changes to **Rust Notes** follow [Semantic Versioning](https://semve
 - **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
 - **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
 
+## v1.6.0 — 2026-12-31
+
+### Fixed
+- **No More Empty Ghost Notes**: Clicking **+ New Note** now opens an in-memory **draft** instead of saving immediately. If you tap Back, switch notes, or lock without typing anything, the empty draft is discarded automatically — nothing saved locally, nothing in Trash, nothing synced.
+- **Permanent Android APK Signing (Fixes "package conflicts with an existing package")**: Configured a dedicated permanent signing keystore in GitHub Actions Secrets, wired Gradle `signingConfigs.release` + ProGuard keep rules (`RustNotesBridge`), and verified the signed APK certificate SHA-256 in CI. *(Install tip: uninstall the old random-key `v1.5.0` APK once after syncing your notes; every update from `v1.6.0` onward installs in-place seamlessly!)*
+
+### Added
+- **Permanent Delete & Empty Trash**: Delete trashed notes forever (individually or all at once via **Empty Trash** with 2-step confirmation). Removes local `.rnote` files, encrypted snapshot history, and deletes remote cloud copies on the next sync so they never come back.
+- **Live 60fps UX Animations**: Added smooth GPU-accelerated note transitions, card hover glide, springy button/FAB press feedback, animated dropdowns/filters/modals, bouncy toasts, and pulsing live sync indicator (respects `prefers-reduced-motion`).
+
 ## v1.5.0 — 2026-12-31
 
 ### Added

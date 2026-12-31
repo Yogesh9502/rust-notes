@@ -150,6 +150,15 @@ impl HistoryStore {
         Ok(payload.note)
     }
 
+    /// Deletes all local encrypted version snapshots for a permanently purged note.
+    pub fn delete_all(&self, note_id: Uuid) -> Result<()> {
+        let dir = self.note_dir(note_id);
+        if dir.exists() {
+            fs::remove_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
     fn prune(&self, note_id: Uuid) -> Result<()> {
         let dir = self.note_dir(note_id);
         if !dir.exists() {

@@ -124,4 +124,13 @@ impl NoteStore {
         fs::rename(&tmp_path, &final_path)?;
         Ok(())
     }
+
+    /// Permanently removes a note's encrypted `.rnote` file from local disk.
+    pub fn delete_permanent(&self, id: Uuid) -> Result<()> {
+        let path = self.note_path(id);
+        if path.exists() {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    }
 }

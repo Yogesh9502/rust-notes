@@ -781,6 +781,21 @@ async fn restore_note(state: State<'_, AppState>, id: String) -> Result<Note, St
 }
 
 #[tauri::command]
+async fn purge_note(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session.purge_note(uuid).map_err(err_str)
+}
+
+#[tauri::command]
+async fn empty_trash(state: State<'_, AppState>) -> Result<usize, String> {
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session.empty_trash().map_err(err_str)
+}
+
+#[tauri::command]
 async fn export_note_markdown(state: State<'_, AppState>, id: String) -> Result<String, String> {
     let uuid = Uuid::parse_str(&id).map_err(err_str)?;
     let guard = state.session.lock().await;
@@ -959,6 +974,8 @@ pub fn run() {
             get_backlinks,
             delete_note,
             restore_note,
+            purge_note,
+            empty_trash,
             export_note_markdown,
             export_all_markdown,
             save_attachment,

@@ -114,6 +114,10 @@ export const api = {
 
   restoreNote: (id: string) => invoke<Note>("restore_note", { id }),
 
+  purgeNote: (id: string) => invoke<void>("purge_note", { id }),
+
+  emptyTrash: () => invoke<number>("empty_trash"),
+
   exportNoteMarkdown: (id: string) => invoke<string>("export_note_markdown", { id }),
 
   exportAllMarkdown: () => invoke<string>("export_all_markdown"),
