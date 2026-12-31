@@ -25,6 +25,7 @@ export interface AttachmentPayload {
 export interface Note {
   id: string;
   title: string;
+  folder: string | null;
   tags: string[];
   body: string;
   created_at: string;
@@ -37,6 +38,7 @@ export interface Note {
 export interface NoteSummary {
   id: string;
   title: string;
+  folder: string | null;
   tags: string[];
   updated_at: string;
   snippet: string;

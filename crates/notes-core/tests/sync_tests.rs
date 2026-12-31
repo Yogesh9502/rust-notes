@@ -257,4 +257,134 @@ async fn attachments_mirror_and_key_rotation() {
     assert_eq!(rc.attachments_downloaded, 1);
     assert_eq!(dev_c.get_note(note.id).unwrap().title, "With File");
     assert_eq!(dev_c.load_attachment(att.id).unwrap().1.as_slice(), b"\x89PNG-fake-bytes");
+
+    // Simulate Android replacing its stale local vault (dev_b) safely:
+    // 1. Wrong passphrase must FAIL and leave dev_b's existing local vault intact.
+    let bad_replace = notes_core::replace_vault_from_cloud(
+        &primary,
+        dir_b.path(),
+        "mirror@example.com",
+        "wrong-pass",
+        Some("new-salt"),
+    )
+    .await;
+    assert!(bad_replace.is_err());
+    assert!(VaultSession::unlock(dir_b.path(), "old-pass-123", None).is_ok());
+
+    // 2. Correct rotated passphrase + salt atomically replaces stale vault with key_version 1!
+    let (dev_b_fixed, r_fix) = notes_core::replace_vault_from_cloud(
+        &primary,
+        dir_b.path(),
+        "mirror@example.com",
+        "new-pass-456",
+        Some("new-salt"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(dev_b_fixed.meta().key_version, 1);
+    assert_eq!(r_fix.downloaded, 1);
+    assert_eq!(r_fix.attachments_downloaded, 1);
+    assert_eq!(dev_b_fixed.get_note(note.id).unwrap().title, "With File");
+    assert!(VaultSession::unlock(dir_b.path(), "old-pass-123", None).is_err());
+    assert!(VaultSession::unlock(dir_b.path(), "new-pass-456", Some("new-salt")).is_ok());
+}
+
+#[derive(Clone, Default)]
+struct EtagMockCloud {
+    files: Arc<Mutex<HashMap<String, (Vec<u8>, String)>>>,
+    note_downloads: Arc<Mutex<usize>>,
+    next_etag: Arc<Mutex<u64>>,
+}
+
+#[async_trait]
+impl CloudSync for EtagMockCloud {
+    fn provider_name(&self) -> &'static str {
+        "etag-mock"
+    }
+
+    async fn ensure_prefix(&self, _prefix: &str) -> Result<()> {
+        Ok(())
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<RemoteObject>> {
+        let dir_prefix = format!("{}/", prefix.trim_matches('/'));
+        let map = self.files.lock().unwrap();
+        let mut out = Vec::new();
+        for (k, (v, etag)) in map.iter() {
+            if let Some(rel) = k.strip_prefix(&dir_prefix) {
+                if !rel.contains('/') {
+                    out.push(RemoteObject {
+                        name: rel.to_string(),
+                        size: Some(v.len() as u64),
+                        etag: Some(etag.clone()),
+                    });
+                }
+            }
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    }
+
+    async fn download(&self, prefix: &str, name: &str) -> Result<Vec<u8>> {
+        if name.ends_with(".rnote") {
+            *self.note_downloads.lock().unwrap() += 1;
+        }
+        let map = self.files.lock().unwrap();
+        map.get(&MockCloud::key(prefix, name))
+            .map(|(data, _)| data.clone())
+            .ok_or_else(|| NotesError::RemoteNotFound(MockCloud::key(prefix, name)))
+    }
+
+    async fn upload(&self, prefix: &str, name: &str, data: Vec<u8>) -> Result<()> {
+        let mut seq = self.next_etag.lock().unwrap();
+        *seq += 1;
+        let etag = format!("\"etag-{}\"", *seq);
+        self.files
+            .lock()
+            .unwrap()
+            .insert(MockCloud::key(prefix, name), (data, etag));
+        Ok(())
+    }
+
+    async fn delete(&self, prefix: &str, name: &str) -> Result<()> {
+        self.files
+            .lock()
+            .unwrap()
+            .remove(&MockCloud::key(prefix, name));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn etag_delta_sync_skips_unchanged_downloads() {
+    let cloud = EtagMockCloud::default();
+    let dir = tempdir().unwrap();
+
+    let mut session =
+        VaultSession::create(dir.path(), "etag@example.com", "strong-pass-123", None).unwrap();
+    let note = session
+        .create_note("Delta Sync", "Should not re-download when ETag matches.", vec![])
+        .unwrap();
+
+    // Upload note (first sync).
+    let r1 = sync_vault(&mut session, &cloud).await.unwrap();
+    assert_eq!(r1.uploaded, 1);
+
+    // Second sync sees no cached ETag yet -> downloads once to record ETag.
+    let r2 = sync_vault(&mut session, &cloud).await.unwrap();
+    assert_eq!(r2.unchanged, 1);
+    assert_eq!(*cloud.note_downloads.lock().unwrap(), 1);
+
+    // Third sync matches cached ETag -> skips download completely!
+    let r3 = sync_vault(&mut session, &cloud).await.unwrap();
+    assert_eq!(r3.unchanged, 1);
+    assert_eq!(*cloud.note_downloads.lock().unwrap(), 1);
+
+    // Local-only edit with unchanged remote ETag -> uploads directly without downloading!
+    session
+        .update_note(note.id, None, Some("Edited locally.".into()), None)
+        .unwrap();
+    let r4 = sync_vault(&mut session, &cloud).await.unwrap();
+    assert_eq!(r4.uploaded, 1);
+    assert_eq!(*cloud.note_downloads.lock().unwrap(), 1);
 }

@@ -33,11 +33,13 @@ pub struct SyncReport {
     pub meta_uploaded: bool,
 }
 
-/// Tracks the last-synced `content_hash` for each note UUID so offline edits
-/// can be distinguished from true two-sided conflicts.
+/// Tracks the last-synced `content_hash` and remote `ETag` for each note UUID so
+/// offline edits are distinguished from conflicts and unchanged files aren't re-downloaded.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SyncState {
     pub hashes: BTreeMap<Uuid, String>,
+    #[serde(default)]
+    pub etags: BTreeMap<Uuid, String>,
 }
 
 impl SyncState {
@@ -78,6 +80,52 @@ pub async fn clone_vault_from_cloud(
     Ok((session, report))
 }
 
+/// Safely **replaces** a stale local vault (for example, on Android after rotating the
+/// passphrase/salt on Desktop) by verifying the new credentials against the cloud FIRST
+/// inside a staging directory before swapping into `vault_dir`.
+///
+/// If the passphrase or salt is wrong, the existing local vault is completely untouched!
+pub async fn replace_vault_from_cloud(
+    backend: &dyn CloudSync,
+    vault_dir: impl AsRef<Path>,
+    account_label: &str,
+    passphrase: &str,
+    user_salt: Option<&str>,
+) -> Result<(VaultSession, SyncReport)> {
+    let target = vault_dir.as_ref().to_path_buf();
+    let base_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("vault");
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let staging = parent.join(format!("{base_name}.staging-{}", Uuid::new_v4()));
+    let backup = parent.join(format!("{base_name}.backup-{}", Uuid::new_v4()));
+
+    let res = clone_vault_from_cloud(backend, &staging, account_label, passphrase, user_salt).await;
+    let (_staged_session, report) = match res {
+        Ok(ok) => ok,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+    };
+
+    if target.exists() {
+        fs::rename(&target, &backup)?;
+    }
+    if let Err(e) = fs::rename(&staging, &target) {
+        if backup.exists() {
+            let _ = fs::rename(&backup, &target);
+        }
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e.into());
+    }
+    let _ = fs::remove_dir_all(&backup);
+
+    let session = VaultSession::unlock(&target, passphrase, user_salt)?;
+    Ok((session, report))
+}
+
 /// Mirrors the local unlocked vault to **both** a primary cloud (e.g. Koofr WebDAV)
 /// and a backup cloud (e.g. Backblaze B2 S3) in one call.
 pub async fn mirror_vault(
@@ -113,7 +161,6 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
                 });
             }
             if session.meta().key_version > remote_meta.key_version {
-                // Local passphrase/salt was rotated: push new verifier + re-encrypted blobs.
                 force_reupload_all = true;
             } else if remote_meta.key_version > session.meta().key_version {
                 return Err(NotesError::RemoteKeyRotated {
@@ -136,6 +183,7 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
 
     // If local key rotated, upload all re-encrypted notes & attachments first, then new vault.meta.json.
     if force_reupload_all {
+        state.etags.clear();
         for id in session.store.list_ids()? {
             let raw = session.store.load_raw(id)?;
             let note = decrypt_note(&raw, key)?;
@@ -159,13 +207,15 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
         return Ok(report);
     }
 
-    // 2. Collect local & remote note UUIDs.
+    // 2. Collect local & remote note UUIDs (+ ETags for fast delta skip).
     let local_ids: BTreeSet<Uuid> = session.store.list_ids()?.into_iter().collect();
-    let remote_ids: BTreeSet<Uuid> = remote_objects
-        .iter()
-        .filter_map(|obj| parse_uuid_with_ext(&obj.name, ENCRYPTED_NOTE_EXT))
-        .collect();
-
+    let mut remote_etags: BTreeMap<Uuid, Option<String>> = BTreeMap::new();
+    for obj in &remote_objects {
+        if let Some(id) = parse_uuid_with_ext(&obj.name, ENCRYPTED_NOTE_EXT) {
+            remote_etags.insert(id, obj.etag.clone());
+        }
+    }
+    let remote_ids: BTreeSet<Uuid> = remote_etags.keys().copied().collect();
     let all_ids: BTreeSet<Uuid> = local_ids.union(&remote_ids).copied().collect();
 
     // 3. Reconcile each note UUID.
@@ -181,6 +231,7 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
                 let raw = session.store.load_raw(id)?;
                 backend.upload(&prefix, &file_name, raw).await?;
                 state.hashes.insert(id, local_note.content_hash);
+                state.etags.remove(&id);
                 report.uploaded += 1;
             }
             (false, true) => {
@@ -189,20 +240,46 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
                 session.store.save_raw(id, &raw)?;
                 session.index.upsert(&remote_note)?;
                 state.hashes.insert(id, remote_note.content_hash);
+                if let Some(Some(etag)) = remote_etags.get(&id) {
+                    state.etags.insert(id, etag.clone());
+                }
                 report.downloaded += 1;
             }
             (true, true) => {
                 let local_note = session.store.load(id, key)?;
+                let current_etag = remote_etags.get(&id).and_then(|e| e.as_deref());
+                let cached_etag = state.etags.get(&id).map(String::as_str);
+                let base_hash = state.hashes.get(&id).map(String::as_str);
+
+                // Fast ETag delta path: skip downloading unchanged remote blobs!
+                let remote_unchanged_via_etag = current_etag.is_some()
+                    && cached_etag.is_some()
+                    && current_etag == cached_etag;
+                if remote_unchanged_via_etag {
+                    if base_hash == Some(local_note.content_hash.as_str()) {
+                        report.unchanged += 1;
+                        continue;
+                    }
+                    let raw = session.store.load_raw(id)?;
+                    backend.upload(&prefix, &file_name, raw).await?;
+                    state.hashes.insert(id, local_note.content_hash);
+                    state.etags.remove(&id);
+                    report.uploaded += 1;
+                    continue;
+                }
+
                 let remote_raw = backend.download(&prefix, &file_name).await?;
                 let remote_note = decrypt_note(&remote_raw, key)?;
 
                 if local_note.content_hash == remote_note.content_hash {
                     state.hashes.insert(id, local_note.content_hash);
+                    if let Some(etag) = current_etag {
+                        state.etags.insert(id, etag.to_string());
+                    }
                     report.unchanged += 1;
                     continue;
                 }
 
-                let base_hash = state.hashes.get(&id).map(String::as_str);
                 let local_changed = base_hash != Some(local_note.content_hash.as_str());
                 let remote_changed = base_hash != Some(remote_note.content_hash.as_str());
 
@@ -211,16 +288,19 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
                         let raw = session.store.load_raw(id)?;
                         backend.upload(&prefix, &file_name, raw).await?;
                         state.hashes.insert(id, local_note.content_hash);
+                        state.etags.remove(&id);
                         report.uploaded += 1;
                     }
                     (false, true) => {
                         session.store.save_raw(id, &remote_raw)?;
                         session.index.upsert(&remote_note)?;
                         state.hashes.insert(id, remote_note.content_hash);
+                        if let Some(etag) = current_etag {
+                            state.etags.insert(id, etag.to_string());
+                        }
                         report.downloaded += 1;
                     }
                     _ => {
-                        // True two-sided conflict: never silently lose text!
                         let (winner_is_local, winner_hash, loser) =
                             if local_note.updated_at >= remote_note.updated_at {
                                 (true, local_note.content_hash.clone(), remote_note)
@@ -231,10 +311,14 @@ pub async fn sync_vault(session: &mut VaultSession, backend: &dyn CloudSync) -> 
                         if winner_is_local {
                             let raw = session.store.load_raw(id)?;
                             backend.upload(&prefix, &file_name, raw).await?;
+                            state.etags.remove(&id);
                         } else {
                             let winner_note = decrypt_note(&remote_raw, key)?;
                             session.store.save_raw(id, &remote_raw)?;
                             session.index.upsert(&winner_note)?;
+                            if let Some(etag) = current_etag {
+                                state.etags.insert(id, etag.to_string());
+                            }
                         }
                         state.hashes.insert(id, winner_hash);
 

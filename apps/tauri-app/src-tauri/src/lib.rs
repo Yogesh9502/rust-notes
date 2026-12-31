@@ -2,8 +2,9 @@ use std::{fs, path::PathBuf};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use notes_core::{
-    clone_vault_from_cloud, mirror_vault, sync_vault, AttachmentMeta, CloudSync, Note, NoteSummary,
-    S3Config, S3Sync, SyncReport, VaultAccount, VaultSession, WebDavConfig, WebDavSync,
+    clone_vault_from_cloud, mirror_vault, replace_vault_from_cloud, sync_vault, AttachmentMeta,
+    CloudSync, Note, NoteSummary, S3Config, S3Sync, SyncReport, VaultAccount, VaultSession,
+    WebDavConfig, WebDavSync,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -279,20 +280,34 @@ async fn login_from_cloud(
     passphrase: String,
     user_salt: Option<String>,
     settings: CloudSettings,
+    replace_existing: Option<bool>,
 ) -> Result<(VaultStatusDto, SyncReportDto), String> {
     let backend = build_backend(&settings, None)?;
     let pass = Zeroizing::new(passphrase);
     let salt = clean_opt(user_salt).map(Zeroizing::new);
+    let should_replace = replace_existing.unwrap_or(false) && state.vault_dir.exists();
 
-    let (session, report) = clone_vault_from_cloud(
-        backend.as_ref(),
-        &state.vault_dir,
-        &account_label,
-        pass.as_str(),
-        salt.as_deref().map(String::as_str),
-    )
-    .await
-    .map_err(err_str)?;
+    let (session, report) = if should_replace {
+        replace_vault_from_cloud(
+            backend.as_ref(),
+            &state.vault_dir,
+            &account_label,
+            pass.as_str(),
+            salt.as_deref().map(String::as_str),
+        )
+        .await
+        .map_err(err_str)?
+    } else {
+        clone_vault_from_cloud(
+            backend.as_ref(),
+            &state.vault_dir,
+            &account_label,
+            pass.as_str(),
+            salt.as_deref().map(String::as_str),
+        )
+        .await
+        .map_err(err_str)?
+    };
 
     write_settings(&state.settings_path, &settings)?;
     *state.session.lock().await = Some(session);
@@ -367,6 +382,29 @@ async fn set_note_pinned(
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("Vault is locked.")?;
     session.set_pinned(uuid, pinned).map_err(err_str)
+}
+
+#[tauri::command]
+async fn set_note_folder(
+    state: State<'_, AppState>,
+    id: String,
+    folder: Option<String>,
+) -> Result<Note, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session.set_folder(uuid, folder).map_err(err_str)
+}
+
+#[tauri::command]
+async fn get_backlinks(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<NoteSummary>, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session.get_backlinks(uuid).map_err(err_str)
 }
 
 #[tauri::command]
@@ -555,6 +593,8 @@ pub fn run() {
             create_note,
             update_note,
             set_note_pinned,
+            set_note_folder,
+            get_backlinks,
             delete_note,
             restore_note,
             export_note_markdown,

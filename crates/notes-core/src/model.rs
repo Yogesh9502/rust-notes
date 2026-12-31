@@ -10,6 +10,9 @@ pub struct Note {
     pub id: Uuid,
     /// Note title (kept inside encrypted payload so cloud storage never sees it).
     pub title: String,
+    /// Optional folder/notebook name (kept encrypted inside `.rnote`).
+    #[serde(default)]
+    pub folder: Option<String>,
     /// Free-form tags for organization and filtering.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -35,6 +38,8 @@ pub struct Note {
 pub struct NoteSummary {
     pub id: Uuid,
     pub title: String,
+    #[serde(default)]
+    pub folder: Option<String>,
     pub tags: Vec<String>,
     pub updated_at: DateTime<Utc>,
     pub snippet: String,
@@ -49,6 +54,7 @@ impl Note {
         let mut note = Self {
             id: Uuid::new_v4(),
             title: title.into().trim().to_string(),
+            folder: None,
             tags: normalize_tags(tags),
             body: body.into(),
             created_at: now,
@@ -81,6 +87,13 @@ impl Note {
         self.refresh_hash();
     }
 
+    /// Assigns or clears the note's folder/notebook and refreshes `content_hash`.
+    pub fn set_folder(&mut self, folder: Option<String>) {
+        self.folder = normalize_folder(folder);
+        self.updated_at = Utc::now();
+        self.refresh_hash();
+    }
+
     /// Pins or unpins the note, bumping `updated_at` and refreshing `content_hash`.
     pub fn set_pinned(&mut self, pinned: bool) {
         self.pinned = pinned;
@@ -103,9 +116,9 @@ impl Note {
         self.refresh_hash();
     }
 
-    /// Computes a deterministic SHA-256 hash of title, tags, body, deleted, and pinned state.
+    /// Computes a deterministic SHA-256 hash of title, tags, body, deleted, pinned, and folder state.
     ///
-    /// Note: `pinned` is only hashed when `true` so existing pre-5A unpinned `.rnote` files
+    /// Note: `pinned` and `folder` are only hashed when active/set so existing `.rnote` files
     /// keep their exact original hash (zero unnecessary re-uploads on upgrade).
     pub fn refresh_hash(&mut self) {
         let mut hasher = Sha256::new();
@@ -120,6 +133,10 @@ impl Note {
         hasher.update([0u8, u8::from(self.deleted)]);
         if self.pinned {
             hasher.update([0u8, b'p']);
+        }
+        if let Some(ref f) = self.folder {
+            hasher.update([0u8, b'f']);
+            hasher.update(f.as_bytes());
         }
         self.content_hash = format!("{:x}", hasher.finalize());
     }
@@ -139,6 +156,7 @@ impl Note {
         NoteSummary {
             id: self.id,
             title: self.title.clone(),
+            folder: self.folder.clone(),
             tags: self.tags.clone(),
             updated_at: self.updated_at,
             snippet,
@@ -158,12 +176,17 @@ impl Note {
                 .collect();
             format!("[{}]", quoted.join(", "))
         };
+        let folder_line = match &self.folder {
+            Some(f) => format!("folder: \"{}\"\n", f.replace('"', "\\\"")),
+            None => String::new(),
+        };
         let pinned_line = if self.pinned { "pinned: true\n" } else { "" };
 
         format!(
-            "---\nid: {}\ntitle: \"{}\"\ntags: {}\n{}created_at: {}\nupdated_at: {}\n---\n\n{}\n",
+            "---\nid: {}\ntitle: \"{}\"\n{}tags: {}\n{}created_at: {}\nupdated_at: {}\n---\n\n{}\n",
             self.id,
             self.title.replace('"', "\\\""),
+            folder_line,
             tags_line,
             pinned_line,
             self.created_at.to_rfc3339(),
@@ -171,6 +194,13 @@ impl Note {
             self.body.trim_end(),
         )
     }
+}
+
+/// Cleans and normalizes an optional folder/notebook name.
+pub fn normalize_folder(folder: Option<String>) -> Option<String> {
+    folder
+        .map(|f| f.trim().trim_matches('/').to_string())
+        .filter(|f| !f.is_empty())
 }
 
 /// Cleans, lowercases, sorts, and deduplicates tags.

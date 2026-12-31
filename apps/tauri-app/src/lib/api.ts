@@ -30,12 +30,14 @@ export const api = {
     passphrase: string,
     userSalt: string | undefined,
     settings: CloudSettings,
+    replaceExisting = false,
   ) =>
     invoke<[VaultStatus, SyncReport]>("login_from_cloud", {
       accountLabel,
       passphrase,
       userSalt: userSalt?.trim() || null,
       settings,
+      replaceExisting,
     }),
 
   lockVault: () => invoke<VaultStatus>("lock_vault"),
@@ -64,6 +66,11 @@ export const api = {
 
   setNotePinned: (id: string, pinned: boolean) =>
     invoke<Note>("set_note_pinned", { id, pinned }),
+
+  setNoteFolder: (id: string, folder: string | null) =>
+    invoke<Note>("set_note_folder", { id, folder: folder?.trim() || null }),
+
+  getBacklinks: (id: string) => invoke<NoteSummary[]>("get_backlinks", { id }),
 
   deleteNote: (id: string) => invoke<void>("delete_note", { id }),
 

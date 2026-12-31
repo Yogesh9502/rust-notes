@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api } from "./api";
   import Icon from "./Icon.svelte";
+  import PasswordInput from "./PasswordInput.svelte";
   import { defaultCloudSettings, type CloudSettings, type VaultStatus } from "./types";
 
   let {
@@ -202,7 +203,14 @@
         {#if settings.active_provider === "koofr"}
           <div class="field">
             <label for="cfg-koofr-url">WebDAV URL</label>
-            <input id="cfg-koofr-url" class="input" bind:value={settings.koofr.base_url} />
+            <input
+              id="cfg-koofr-url"
+              class="input"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              bind:value={settings.koofr.base_url}
+            />
           </div>
           <div class="field">
             <label for="cfg-koofr-email">Koofr account email</label>
@@ -210,16 +218,17 @@
               id="cfg-koofr-email"
               class="input"
               type="email"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
               placeholder="you@example.com"
               bind:value={settings.koofr.email}
             />
           </div>
           <div class="field">
             <label for="cfg-koofr-pw">WebDAV App Password (not your login password)</label>
-            <input
+            <PasswordInput
               id="cfg-koofr-pw"
-              class="input"
-              type="password"
               placeholder="Koofr → Preferences → Password → App passwords"
               bind:value={settings.koofr.app_password}
             />
@@ -228,13 +237,23 @@
           <div class="field-row">
             <div class="field">
               <label for="cfg-b2-bucket">Private bucket name</label>
-              <input id="cfg-b2-bucket" class="input" bind:value={settings.b2.bucket} />
+              <input
+                id="cfg-b2-bucket"
+                class="input"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                bind:value={settings.b2.bucket}
+              />
             </div>
             <div class="field">
               <label for="cfg-b2-region">Region</label>
               <input
                 id="cfg-b2-region"
                 class="input"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
                 placeholder="us-west-004"
                 bind:value={settings.b2.region}
               />
@@ -245,6 +264,9 @@
             <input
               id="cfg-b2-endpoint"
               class="input"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
               placeholder="https://s3.us-west-004.backblazeb2.com"
               bind:value={settings.b2.endpoint}
             />
@@ -252,14 +274,19 @@
           <div class="field-row">
             <div class="field">
               <label for="cfg-b2-keyid">Application Key ID</label>
-              <input id="cfg-b2-keyid" class="input" bind:value={settings.b2.key_id} />
+              <input
+                id="cfg-b2-keyid"
+                class="input"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                bind:value={settings.b2.key_id}
+              />
             </div>
             <div class="field">
               <label for="cfg-b2-secret">Application Key</label>
-              <input
+              <PasswordInput
                 id="cfg-b2-secret"
-                class="input"
-                type="password"
                 bind:value={settings.b2.application_key}
               />
             </div>
@@ -309,25 +336,28 @@
               <div class="field-row">
                 <div class="field">
                   <label for="rot-cur-pass">Current passphrase</label>
-                  <input id="rot-cur-pass" class="input" type="password" bind:value={curPass} />
+                  <PasswordInput id="rot-cur-pass" autocomplete="current-password" bind:value={curPass} />
                 </div>
                 {#if hasUserSalt}
                   <div class="field">
                     <label for="rot-cur-salt">Current salt</label>
-                    <input id="rot-cur-salt" class="input" type="password" bind:value={curSalt} />
+                    <PasswordInput id="rot-cur-salt" bind:value={curSalt} />
                   </div>
                 {/if}
               </div>
               <div class="field-row">
                 <div class="field">
                   <label for="rot-new-pass">New passphrase (8+ chars)</label>
-                  <input id="rot-new-pass" class="input" type="password" bind:value={newPass} />
+                  <PasswordInput id="rot-new-pass" autocomplete="new-password" bind:value={newPass} />
                 </div>
                 <div class="field">
                   <label for="rot-new-salt">New secret salt (opt.)</label>
-                  <input id="rot-new-salt" class="input" type="password" placeholder="Optional" bind:value={newSalt} />
+                  <PasswordInput id="rot-new-salt" placeholder="Optional" bind:value={newSalt} />
                 </div>
               </div>
+              <p class="rotate-tip">
+                After rotating, tap <strong>Sync</strong> here. On Android (or another PC), open the <strong>Re-sync</strong> tab on the lock screen to pull the new key safely.
+              </p>
               <button type="button" class="btn btn-secondary" disabled={rotating} onclick={runRotation}>
                 {rotating ? "Re-encrypting vault…" : "Rotate Key & Re-Encrypt Vault"}
               </button>

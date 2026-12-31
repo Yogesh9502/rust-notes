@@ -1,40 +1,81 @@
 <script lang="ts">
   import { api } from "./api";
   import Icon from "./Icon.svelte";
-  import { defaultCloudSettings, type CloudSettings, type SyncReport, type VaultStatus } from "./types";
+  import PasswordInput from "./PasswordInput.svelte";
+  import {
+    defaultCloudSettings,
+    type CloudSettings,
+    type SyncReport,
+    type VaultStatus,
+  } from "./types";
+
+  type Mode = "unlock" | "create" | "cloud";
 
   let {
     status,
     theme,
+    initialMode,
+    initialNotice = "",
     onToggleTheme,
     onUnlocked,
   }: {
     status: VaultStatus;
     theme: "light" | "dark";
+    initialMode?: Mode;
+    initialNotice?: string;
     onToggleTheme: () => void;
     onUnlocked: (newStatus: VaultStatus, syncMessage?: string) => void;
   } = $props();
 
-  type Mode = "unlock" | "create" | "cloud";
   let mode = $state<Mode>("unlock");
+  let modeInitialized = $state(false);
 
   let accountLabel = $state("");
   let passphrase = $state("");
   let userSalt = $state("");
   let useExtraSalt = $state(false);
   let cloudSettings = $state<CloudSettings>(defaultCloudSettings());
+  let savedCloudLoaded = $state(false);
 
   let busy = $state(false);
   let error = $state("");
+  let notice = $state("");
 
   $effect(() => {
-    mode = status.exists ? "unlock" : "create";
-    error = "";
+    if (!modeInitialized) {
+      mode = initialMode ?? (status.exists ? "unlock" : "create");
+      notice = initialNotice;
+      modeInitialized = true;
+    }
+  });
+
+  // Pre-fill account label & previously saved cloud settings so re-syncing on Android is 1 tap.
+  $effect(() => {
+    if (!accountLabel && status.account_label) {
+      accountLabel = status.account_label;
+    }
+  });
+
+  $effect(() => {
+    if (mode === "cloud" && !savedCloudLoaded) {
+      savedCloudLoaded = true;
+      api
+        .getCloudSettings()
+        .then((s) => {
+          cloudSettings = s;
+        })
+        .catch(() => {
+          // Ignore missing cloud settings on fresh device.
+        });
+    }
   });
 
   function switchMode(next: Mode) {
     mode = next;
     error = "";
+    if (next !== "cloud") {
+      notice = "";
+    }
     passphrase = "";
     userSalt = "";
   }
@@ -58,13 +99,20 @@
         );
         onUnlocked(next);
       } else {
+        const replacing = status.exists;
         const [next, report]: [VaultStatus, SyncReport] = await api.loginFromCloud(
-          accountLabel,
+          accountLabel.trim(),
           passphrase,
           userSalt || undefined,
           cloudSettings,
+          replacing,
         );
-        onUnlocked(next, `Signed in via ${report.provider} — pulled ${report.downloaded} note(s).`);
+        onUnlocked(
+          next,
+          replacing
+            ? `Re-synced from ${report.provider} (key v${next.key_version}) — pulled ${report.downloaded} note(s).`
+            : `Signed in via ${report.provider} — pulled ${report.downloaded} note(s).`,
+        );
       }
     } catch (err) {
       error = String(err);
@@ -122,9 +170,16 @@
         class={{ active: mode === "cloud" }}
         onclick={() => switchMode("cloud")}
       >
-        Cloud Login
+        {status.exists ? "Re-sync" : "Cloud Login"}
       </button>
     </div>
+
+    {#if notice}
+      <div class="alert alert-info">
+        <Icon name="sync" size={15} />
+        <span>{notice}</span>
+      </div>
+    {/if}
 
     {#if error}
       <div class="alert alert-error" role="alert">{error}</div>
@@ -133,7 +188,10 @@
     <form class="form-stack" onsubmit={handleSubmit}>
       {#if mode === "unlock"}
         <div class="meta-box">
-          <span>Account: <strong>{status.account_label}</strong></span>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>Account: <strong>{status.account_label}</strong></span>
+            <span class="vault-pill">key v{status.key_version}</span>
+          </div>
           {#if status.cloud_prefix}
             <span class="mono">{status.cloud_prefix}</span>
           {/if}
@@ -141,10 +199,8 @@
 
         <div class="field">
           <label for="unlock-pass">Passphrase</label>
-          <input
+          <PasswordInput
             id="unlock-pass"
-            class="input"
-            type="password"
             autocomplete="current-password"
             placeholder="Enter your vault passphrase"
             bind:value={passphrase}
@@ -155,10 +211,8 @@
         {#if status.has_user_salt}
           <div class="field">
             <label for="unlock-salt">Secret salt / pepper</label>
-            <input
+            <PasswordInput
               id="unlock-salt"
-              class="input"
-              type="password"
               placeholder="Required for this account"
               bind:value={userSalt}
               required
@@ -170,6 +224,14 @@
           <Icon name="lock" size={15} />
           {busy ? "Unlocking…" : "Unlock Vault"}
         </button>
+
+        <button
+          type="button"
+          class="gate-link-btn"
+          onclick={() => switchMode("cloud")}
+        >
+          Changed passphrase on desktop? Re-sync from cloud
+        </button>
       {:else if mode === "create"}
         <div class="field">
           <label for="create-account">Account email or label</label>
@@ -177,6 +239,9 @@
             id="create-account"
             class="input"
             type="text"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
             placeholder="you@example.com"
             bind:value={accountLabel}
             required
@@ -185,12 +250,10 @@
 
         <div class="field">
           <label for="create-pass">Passphrase (min 8 characters)</label>
-          <input
+          <PasswordInput
             id="create-pass"
-            class="input"
-            type="password"
             autocomplete="new-password"
-            minlength="8"
+            minlength={8}
             placeholder="Choose a strong passphrase"
             bind:value={passphrase}
             required
@@ -205,10 +268,8 @@
         {#if useExtraSalt}
           <div class="field">
             <label for="create-salt">Secret salt / pepper</label>
-            <input
+            <PasswordInput
               id="create-salt"
-              class="input"
-              type="password"
               placeholder="Required on every device to decrypt"
               bind:value={userSalt}
               required
@@ -225,13 +286,22 @@
           {busy ? "Creating encrypted vault…" : status.exists ? "Vault already exists locally" : "Create Account Vault"}
         </button>
       {:else}
+        {#if status.exists}
+          <div class="alert alert-warn">
+            Enter your <strong>latest cloud passphrase</strong> (and salt if enabled). Your local vault (key v{status.key_version}) is only replaced <strong>after</strong> the cloud verifies your new credentials.
+          </div>
+        {/if}
+
         <div class="field">
           <label for="cloud-account">Account email or label</label>
           <input
             id="cloud-account"
             class="input"
             type="text"
-            placeholder="Same email used on your first device"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="Same email used on your desktop"
             bind:value={accountLabel}
             required
           />
@@ -240,20 +310,18 @@
         <div class="field-row">
           <div class="field">
             <label for="cloud-pass">Vault passphrase</label>
-            <input
+            <PasswordInput
               id="cloud-pass"
-              class="input"
-              type="password"
+              autocomplete="current-password"
+              placeholder="Latest passphrase"
               bind:value={passphrase}
               required
             />
           </div>
           <div class="field">
             <label for="cloud-salt">Secret salt (if used)</label>
-            <input
+            <PasswordInput
               id="cloud-salt"
-              class="input"
-              type="password"
               placeholder="Optional"
               bind:value={userSalt}
             />
@@ -284,6 +352,9 @@
               id="login-koofr-email"
               class="input"
               type="email"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
               placeholder="you@example.com"
               bind:value={cloudSettings.koofr.email}
               required
@@ -291,10 +362,8 @@
           </div>
           <div class="field">
             <label for="login-koofr-pw">Koofr WebDAV app password</label>
-            <input
+            <PasswordInput
               id="login-koofr-pw"
-              class="input"
-              type="password"
               placeholder="Koofr → Preferences → Password → App passwords"
               bind:value={cloudSettings.koofr.app_password}
               required
@@ -304,32 +373,74 @@
           <div class="field-row">
             <div class="field">
               <label for="login-b2-bucket">Bucket name</label>
-              <input id="login-b2-bucket" class="input" bind:value={cloudSettings.b2.bucket} required />
+              <input
+                id="login-b2-bucket"
+                class="input"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                bind:value={cloudSettings.b2.bucket}
+                required
+              />
             </div>
             <div class="field">
               <label for="login-b2-region">Region</label>
-              <input id="login-b2-region" class="input" placeholder="us-west-004" bind:value={cloudSettings.b2.region} required />
+              <input
+                id="login-b2-region"
+                class="input"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="us-west-004"
+                bind:value={cloudSettings.b2.region}
+                required
+              />
             </div>
           </div>
           <div class="field">
             <label for="login-b2-endpoint">S3 Endpoint</label>
-            <input id="login-b2-endpoint" class="input" placeholder="https://s3.us-west-004.backblazeb2.com" bind:value={cloudSettings.b2.endpoint} required />
+            <input
+              id="login-b2-endpoint"
+              class="input"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="https://s3.us-west-004.backblazeb2.com"
+              bind:value={cloudSettings.b2.endpoint}
+              required
+            />
           </div>
           <div class="field-row">
             <div class="field">
               <label for="login-b2-keyid">Key ID</label>
-              <input id="login-b2-keyid" class="input" bind:value={cloudSettings.b2.key_id} required />
+              <input
+                id="login-b2-keyid"
+                class="input"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                bind:value={cloudSettings.b2.key_id}
+                required
+              />
             </div>
             <div class="field">
               <label for="login-b2-secret">Application Key</label>
-              <input id="login-b2-secret" class="input" type="password" bind:value={cloudSettings.b2.application_key} required />
+              <PasswordInput
+                id="login-b2-secret"
+                bind:value={cloudSettings.b2.application_key}
+                required
+              />
             </div>
           </div>
         {/if}
 
-        <button class="btn btn-primary" type="submit" disabled={busy || status.exists}>
-          <Icon name="cloud" size={15} />
-          {busy ? "Signing in & downloading…" : status.exists ? "Vault already exists locally" : "Sign In & Pull Notes"}
+        <button class="btn btn-primary" type="submit" disabled={busy}>
+          <Icon name={busy ? "sync" : "cloud"} size={15} className={busy ? "spin" : ""} />
+          {#if busy}
+            {status.exists ? "Verifying & replacing local vault…" : "Signing in & downloading…"}
+          {:else}
+            {status.exists ? "Re-sync & Replace Local Vault" : "Sign In & Pull Notes"}
+          {/if}
         </button>
       {/if}
     </form>

@@ -87,6 +87,16 @@ Features included:
 
 See [docs/ANDROID_GUIDE.md](docs/ANDROID_GUIDE.md) for installing the `.apk` on your Android phone and [docs/PHASE_6_NOTES.md](docs/PHASE_6_NOTES.md) for planned future ideas.
 
+## Phase 6 — Organization, Linking, Templates & Android Re-sync
+
+- **Safe Android / Cross-Device Passphrase Re-sync**: `Re-sync` tab on the lock screen (pre-filled with saved cloud settings) safely verifies a rotated passphrase against the cloud in a staging directory before replacing the stale local vault — plus show/hide password toggles and mobile-safe keyboard attributes (`autocapitalize="none"`, `autocorrect="off"`).
+- **Folders / Notebooks**: Encrypted optional `folder` field with sidebar filter chips and editor autocomplete.
+- **`[[Wiki Links]]` & Backlinks**: Clickable links across notes (creates missing notes on click) and a **Linked from** footer.
+- **Starter Templates**: Blank Note, Daily Journal, Meeting Notes, and To-Do Checklist.
+- **Interactive Checklists**: Tap checkboxes directly in Read/Split preview to toggle and auto-save encrypted Markdown.
+- **Print / Export PDF**: Clean `@media print` stylesheet (`Ctrl+P` or Print button).
+- **ETag Delta Sync**: Skips downloading unchanged remote `.rnote` blobs when cloud ETags match.
+
 ## Device & Cloud Setup
 
 See [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) for step-by-step instructions covering:

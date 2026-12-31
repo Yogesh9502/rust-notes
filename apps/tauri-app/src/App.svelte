@@ -4,6 +4,7 @@
   import { api } from "./lib/api";
   import CloudModal from "./lib/CloudModal.svelte";
   import Icon from "./lib/Icon.svelte";
+  import { NOTE_TEMPLATES, type NoteTemplate } from "./lib/templates";
   import VaultGate from "./lib/VaultGate.svelte";
   import type { AttachmentMeta, Note, NoteSummary, VaultStatus } from "./lib/types";
 
@@ -11,6 +12,7 @@
   type SidebarTab = "notes" | "trash";
 
   const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+  const UNFILED_FOLDER = "__unfiled__";
 
   let theme = $state<"light" | "dark">(
     typeof localStorage !== "undefined" && localStorage.getItem("rust-notes-theme") === "dark"
@@ -25,21 +27,30 @@
   );
 
   let status = $state<VaultStatus | null>(null);
+  let gateInitialMode = $state<"unlock" | "create" | "cloud" | undefined>(undefined);
+  let gateInitialNotice = $state("");
+  let keyMismatchBanner = $state("");
+
   let notes = $state<NoteSummary[]>([]);
   let trash = $state<NoteSummary[]>([]);
   let attachments = $state<AttachmentMeta[]>([]);
   let attachmentDataUrls = $state<Record<string, string>>({});
+  let backlinks = $state<NoteSummary[]>([]);
 
   let sidebarTab = $state<SidebarTab>("notes");
+  let activeFolder = $state<string | null>(null);
   let activeTag = $state<string | null>(null);
   let searchQuery = $state("");
+  let showTemplateMenu = $state(false);
 
   let activeNote = $state<Note | null>(null);
   let draftTitle = $state("");
+  let draftFolder = $state("");
   let draftTags = $state<string[]>([]);
   let tagInput = $state("");
   let draftBody = $state("");
   let textareaEl = $state<HTMLTextAreaElement | undefined>(undefined);
+  let previewEl = $state<HTMLElement | undefined>(undefined);
   let fileInputEl = $state<HTMLInputElement | undefined>(undefined);
   let editorMode = $state<EditorMode>(
     typeof window !== "undefined" && window.innerWidth <= 780 ? "edit" : "split",
@@ -78,6 +89,10 @@
   // Keyboard shortcuts (desktop)
   $effect(() => {
     function onKeydown(e: KeyboardEvent) {
+      if (e.key === "Escape" && showTemplateMenu) {
+        showTemplateMenu = false;
+        return;
+      }
       if (!status?.unlocked) return;
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
@@ -91,10 +106,28 @@
       } else if (key === "k") {
         e.preventDefault();
         document.getElementById("search-notes-input")?.focus();
+      } else if (key === "p") {
+        if (activeNote) {
+          e.preventDefault();
+          handlePrint();
+        }
       }
     }
     window.addEventListener("keydown", onKeydown);
     return () => window.removeEventListener("keydown", onKeydown);
+  });
+
+  // Close template menu on outside click
+  $effect(() => {
+    if (!showTemplateMenu) return;
+    function onDocClick(e: MouseEvent) {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest(".new-note-group")) {
+        showTemplateMenu = false;
+      }
+    }
+    window.addEventListener("click", onDocClick);
+    return () => window.removeEventListener("click", onDocClick);
   });
 
   // Optional inactivity auto-lock (wipes key & FTS5 index from RAM)
@@ -144,12 +177,47 @@
     }
   });
 
+  // Handle interactive checkboxes & [[Wiki Links]] inside rendered Markdown preview.
+  $effect(() => {
+    const el = previewEl;
+    if (!el) return;
+
+    function onClick(e: MouseEvent) {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+
+      const wiki = target.closest<HTMLAnchorElement>("a.wiki-link");
+      if (wiki) {
+        e.preventDefault();
+        const title = wiki.dataset.wiki?.trim();
+        if (title) {
+          void navigateWikiLink(title);
+        }
+        return;
+      }
+
+      const checkbox = target.closest<HTMLInputElement>("input.task-checkbox");
+      if (checkbox) {
+        const rawIdx = checkbox.dataset.taskIndex;
+        if (rawIdx !== undefined) {
+          const idx = Number(rawIdx);
+          if (!Number.isNaN(idx)) {
+            toggleTaskCheckbox(idx);
+          }
+        }
+      }
+    }
+
+    el.addEventListener("click", onClick);
+    return () => el.removeEventListener("click", onClick);
+  });
+
   function showToast(message: string, isError = false) {
     toast = { message, isError };
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       toast = null;
-    }, isError ? 4500 : 3200);
+    }, isError ? 4800 : 3200);
   }
 
   async function init() {
@@ -177,6 +245,9 @@
   }
 
   async function handleUnlocked(next: VaultStatus, msg?: string) {
+    gateInitialMode = undefined;
+    gateInitialNotice = "";
+    keyMismatchBanner = "";
     status = next;
     await loadCloudPrefs();
     await refreshNotes();
@@ -187,19 +258,29 @@
     }
   }
 
-  async function handleLock() {
+  async function handleLock(openResync = false, notice = "") {
     clearTimeout(autoSyncTimer);
     clearTimeout(idleTimer);
-    await flushSave();
+    if (!openResync) {
+      await flushSave();
+    } else {
+      clearTimeout(saveTimer);
+    }
     activeNote = null;
+    backlinks = [];
     notes = [];
     trash = [];
     attachments = [];
     attachmentDataUrls = {};
     sidebarTab = "notes";
     searchQuery = "";
+    activeFolder = null;
     activeTag = null;
     mobileEditing = false;
+    showTemplateMenu = false;
+    keyMismatchBanner = "";
+    gateInitialMode = openResync ? "cloud" : undefined;
+    gateInitialNotice = notice;
     status = await api.lockVault();
   }
 
@@ -212,12 +293,44 @@
     notes = activeList;
     trash = trashList;
     attachments = attList;
+    if (activeNote) {
+      void loadBacklinks(activeNote.id);
+    }
+  }
+
+  async function loadBacklinks(id: string) {
+    try {
+      backlinks = await api.getBacklinks(id);
+    } catch {
+      backlinks = [];
+    }
   }
 
   function extractAttachmentIds(text: string): string[] {
     const matches = text.match(/rattach:\/\/([0-9a-f-]{36})/gi) ?? [];
     return [...new Set(matches.map((m) => m.slice("rattach://".length)))];
   }
+
+  function escapeHtml(raw: string): string {
+    return raw
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  let allFolders = $derived.by(() => {
+    const set = new Set<string>();
+    for (const n of notes) {
+      if (n.folder) set.add(n.folder);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  });
+
+  let hasUnfiledNotes = $derived(
+    allFolders.length > 0 && notes.some((n) => !n.folder),
+  );
 
   let allTags = $derived.by(() => {
     const set = new Set<string>();
@@ -227,9 +340,18 @@
     return [...set].sort();
   });
 
-  let filteredNotes = $derived(
-    activeTag ? notes.filter((n) => n.tags.includes(activeTag!)) : notes,
-  );
+  let filteredNotes = $derived.by(() => {
+    let list = notes;
+    if (activeFolder === UNFILED_FOLDER) {
+      list = list.filter((n) => !n.folder);
+    } else if (activeFolder) {
+      list = list.filter((n) => n.folder === activeFolder);
+    }
+    if (activeTag) {
+      list = list.filter((n) => n.tags.includes(activeTag!));
+    }
+    return list;
+  });
 
   let pinnedNotes = $derived(filteredNotes.filter((n) => n.pinned));
   let regularNotes = $derived(filteredNotes.filter((n) => !n.pinned));
@@ -239,16 +361,110 @@
     return attachments.filter((a) => ids.has(a.id));
   });
 
+  let noteTitlesLower = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const n of notes) {
+      if (n.title.trim()) map.set(n.title.trim().toLowerCase(), n.id);
+    }
+    return map;
+  });
+
+  // Transform [[Wiki Links]] outside fenced/inline code blocks into safe interactive links.
+  function injectWikiLinks(md: string): string {
+    const parts = md.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+    return parts
+      .map((segment, idx) => {
+        if (idx % 2 === 1) return segment;
+        return segment.replace(/\[\[([^\]\n]+)\]\]/g, (_, rawTitle: string) => {
+          const clean = rawTitle.trim();
+          if (!clean) return rawTitle;
+          const exists = noteTitlesLower.has(clean.toLowerCase());
+          const safe = escapeHtml(clean);
+          const cls = exists ? "wiki-link" : "wiki-link missing";
+          return `<a href="#wiki" class="${cls}" data-wiki="${safe}">${safe}</a>`;
+        });
+      })
+      .join("");
+  }
+
   let renderedHtml = $derived.by(() => {
-    const resolved = (draftBody || "").replace(
+    const withAttachments = (draftBody || "").replace(
       /rattach:\/\/([0-9a-f-]{36})/gi,
       (full, id: string) => attachmentDataUrls[id] || full,
     );
-    const raw = marked.parse(resolved, { async: false }) as string;
-    return DOMPurify.sanitize(raw, {
-      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|data:image\/)|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
+    const withWiki = injectWikiLinks(withAttachments);
+    const raw = marked.parse(withWiki, { async: false, gfm: true, breaks: false }) as string;
+
+    // Make GFM task list checkboxes interactive by indexing each checkbox outside code blocks.
+    let taskIdx = 0;
+    const interactive = raw.replace(
+      /<input\b([^>]*?)type="checkbox"([^>]*?)>/gi,
+      (match, before: string, after: string) => {
+        const checked = /\bchecked\b/i.test(before + after);
+        const idx = taskIdx++;
+        return `<input type="checkbox" class="task-checkbox" data-task-index="${idx}"${checked ? " checked" : ""} />`;
+      },
+    );
+
+    return DOMPurify.sanitize(interactive, {
+      ADD_TAGS: ["input"],
+      ADD_ATTR: ["type", "checked", "data-task-index", "data-wiki", "class"],
+      ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|data:image\/)|#|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
     });
   });
+
+  function toggleTaskCheckbox(targetIndex: number) {
+    const lines = draftBody.split("\n");
+    let seen = 0;
+    let inFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^\s*```/.test(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const m = line.match(/^(\s*[-*+]\s+\[)([ xX])(\]\s?.*)$/);
+      if (m) {
+        if (seen === targetIndex) {
+          const nextMark = m[2] === " " ? "x" : " ";
+          lines[i] = `${m[1]}${nextMark}${m[3]}`;
+          draftBody = lines.join("\n");
+          scheduleSave();
+          return;
+        }
+        seen++;
+      }
+    }
+  }
+
+  async function navigateWikiLink(title: string) {
+    const existingId = noteTitlesLower.get(title.toLowerCase());
+    if (existingId) {
+      await openNote(existingId);
+      return;
+    }
+    await flushSave();
+    const created = await api.createNote(title, "", []);
+    if (activeFolder && activeFolder !== UNFILED_FOLDER) {
+      const moved = await api.setNoteFolder(created.id, activeFolder);
+      activeNote = moved;
+      draftFolder = moved.folder ?? "";
+    } else {
+      activeNote = created;
+      draftFolder = "";
+    }
+    draftTitle = activeNote.title;
+    draftTags = [...activeNote.tags];
+    tagInput = "";
+    draftBody = activeNote.body;
+    isSaving = false;
+    saveLabel = "Encrypted locally";
+    confirmDelete = false;
+    mobileEditing = true;
+    await refreshNotes();
+    showToast(`Created linked note "${title}".`);
+  }
 
   let wordCount = $derived.by(() => {
     const trimmed = draftBody.trim();
@@ -271,6 +487,7 @@
     const note = await api.getNote(id);
     activeNote = note;
     draftTitle = note.title;
+    draftFolder = note.folder ?? "";
     draftTags = [...note.tags];
     tagInput = "";
     draftBody = note.body;
@@ -278,18 +495,28 @@
     saveLabel = "Encrypted locally";
     confirmDelete = false;
     mobileEditing = true;
+    await loadBacklinks(note.id);
   }
 
-  async function createNewNote() {
+  async function createNewNote(template?: NoteTemplate) {
+    showTemplateMenu = false;
     await flushSave();
     sidebarTab = "notes";
-    const tags = activeTag ? [activeTag] : [];
-    const created = await api.createNote("Untitled note", "", tags);
+    const built = template ? template.build() : { title: "Untitled note", body: "", tags: [] };
+    const tags = activeTag
+      ? [...new Set([...built.tags, activeTag])].sort()
+      : built.tags;
+    let created = await api.createNote(built.title, built.body, tags);
+    if (activeFolder && activeFolder !== UNFILED_FOLDER) {
+      created = await api.setNoteFolder(created.id, activeFolder);
+    }
     activeNote = created;
     draftTitle = created.title;
+    draftFolder = created.folder ?? "";
     draftTags = [...created.tags];
     tagInput = "";
     draftBody = created.body;
+    backlinks = [];
     isSaving = false;
     saveLabel = "Encrypted locally";
     confirmDelete = false;
@@ -318,6 +545,21 @@
   function removeTag(tag: string) {
     draftTags = draftTags.filter((t) => t !== tag);
     scheduleSave();
+  }
+
+  async function commitFolder() {
+    if (!activeNote) return;
+    const cleaned = draftFolder.trim().replace(/^\/+|\/+$/g, "") || null;
+    if ((activeNote.folder ?? null) === cleaned) return;
+    try {
+      const updated = await api.setNoteFolder(activeNote.id, cleaned);
+      activeNote = updated;
+      draftFolder = updated.folder ?? "";
+      await refreshNotes();
+      scheduleAutoSync();
+    } catch (err) {
+      showToast(`Folder update failed: ${String(err)}`, true);
+    }
   }
 
   function scheduleSave() {
@@ -350,25 +592,34 @@
       addTagFromInput();
     }
 
+    const cleanedFolder = draftFolder.trim().replace(/^\/+|\/+$/g, "") || null;
+    const folderChanged = (activeNote.folder ?? null) !== cleanedFolder;
     const title = draftTitle.trim() || "Untitled note";
     const changed =
       title !== activeNote.title ||
       draftBody !== activeNote.body ||
       draftTags.join("|") !== activeNote.tags.join("|");
 
-    if (!changed) {
+    if (!changed && !folderChanged) {
       isSaving = false;
       saveLabel = "Encrypted locally";
       return;
     }
 
     try {
-      const updated = await api.updateNote(activeNote.id, {
-        title,
-        body: draftBody,
-        tags: draftTags,
-      });
+      let updated = activeNote;
+      if (changed) {
+        updated = await api.updateNote(activeNote.id, {
+          title,
+          body: draftBody,
+          tags: draftTags,
+        });
+      }
+      if (folderChanged) {
+        updated = await api.setNoteFolder(activeNote.id, cleanedFolder);
+      }
       activeNote = updated;
+      draftFolder = updated.folder ?? "";
       draftTags = [...updated.tags];
       isSaving = false;
       saveLabel = "Encrypted locally";
@@ -401,6 +652,7 @@
     clearTimeout(saveTimer);
     await api.deleteNote(id);
     activeNote = null;
+    backlinks = [];
     confirmDelete = false;
     mobileEditing = false;
     await refreshNotes();
@@ -414,11 +666,13 @@
     sidebarTab = "notes";
     activeNote = restored;
     draftTitle = restored.title;
+    draftFolder = restored.folder ?? "";
     draftTags = [...restored.tags];
     tagInput = "";
     draftBody = restored.body;
     saveLabel = "Encrypted locally";
     mobileEditing = true;
+    await loadBacklinks(restored.id);
     showToast("Note restored from Trash.");
     scheduleAutoSync();
   }
@@ -538,21 +792,30 @@
     showToast(`Exported ${a.download}`);
   }
 
+  function handlePrint() {
+    if (!activeNote) return;
+    window.print();
+  }
+
   async function handleSync() {
     await flushSave();
     syncing = true;
     try {
       const report = await api.syncNow();
+      keyMismatchBanner = "";
       await refreshNotes();
       if (activeNote) {
         try {
           const refreshed = await api.getNote(activeNote.id);
           activeNote = refreshed;
           draftTitle = refreshed.title;
+          draftFolder = refreshed.folder ?? "";
           draftTags = [...refreshed.tags];
           draftBody = refreshed.body;
+          await loadBacklinks(refreshed.id);
         } catch {
           activeNote = null;
+          backlinks = [];
           mobileEditing = false;
         }
       }
@@ -566,7 +829,12 @@
       ].filter(Boolean);
       showToast(`Synced with ${report.provider} · ${parts.join(" · ")}`);
     } catch (err) {
-      showToast(String(err), true);
+      const msg = String(err);
+      if (/newer key version|rotated/i.test(msg)) {
+        keyMismatchBanner =
+          "Your passphrase was updated on another device. Tap Re-sync to safely pull the latest encrypted vault.";
+      }
+      showToast(msg, true);
     } finally {
       syncing = false;
     }
@@ -589,7 +857,14 @@
     <p style="color:var(--ink-muted);font-size:14px;">Loading Rust Notes…</p>
   </div>
 {:else if !status.unlocked}
-  <VaultGate {status} {theme} onToggleTheme={toggleTheme} onUnlocked={handleUnlocked} />
+  <VaultGate
+    {status}
+    {theme}
+    initialMode={gateInitialMode}
+    initialNotice={gateInitialNotice}
+    onToggleTheme={toggleTheme}
+    onUnlocked={handleUnlocked}
+  />
 {:else}
   <main class={["workspace", { "mobile-editing": mobileEditing }]}>
     <aside class="sidebar" aria-label="Notes sidebar">
@@ -613,7 +888,7 @@
             class="icon-btn"
             title="Lock vault (clears key from memory)"
             aria-label="Lock vault"
-            onclick={handleLock}
+            onclick={() => handleLock(false)}
           >
             <Icon name="lock" size={16} />
           </button>
@@ -621,10 +896,47 @@
       </div>
 
       <div class="sidebar-controls">
-        <button id="new-note-btn" type="button" class="btn btn-primary" onclick={createNewNote}>
-          <Icon name="plus" size={15} />
-          New Note
-        </button>
+        <div class="new-note-group">
+          <button
+            id="new-note-btn"
+            type="button"
+            class="btn btn-primary new-note-main"
+            onclick={() => createNewNote()}
+          >
+            <Icon name="plus" size={15} />
+            New Note
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary new-note-toggle"
+            title="Create from template"
+            aria-label="Create note from template"
+            aria-expanded={showTemplateMenu}
+            onclick={() => (showTemplateMenu = !showTemplateMenu)}
+          >
+            <Icon name="chevron-down" size={14} />
+          </button>
+
+          {#if showTemplateMenu}
+            <div class="template-menu" role="menu" aria-label="Starter templates">
+              <div class="template-menu-title">
+                <Icon name="sparkles" size={12} />
+                Starter Templates
+              </div>
+              {#each NOTE_TEMPLATES as tpl (tpl.id)}
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="template-item"
+                  onclick={() => createNewNote(tpl)}
+                >
+                  <span class="template-item-label">{tpl.label}</span>
+                  <span class="template-item-desc">{tpl.description}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
 
         <div class="segmented two" role="tablist" aria-label="Sidebar view">
           <button
@@ -658,6 +970,39 @@
             />
           </div>
 
+          {#if allFolders.length > 0}
+            <div class="tag-strip" aria-label="Filter by folder">
+              <button
+                type="button"
+                class={["folder-chip", { active: activeFolder === null }]}
+                onclick={() => (activeFolder = null)}
+              >
+                <Icon name="folder" size={11} />
+                All Folders
+              </button>
+              {#each allFolders as folder}
+                <button
+                  type="button"
+                  class={["folder-chip", { active: activeFolder === folder }]}
+                  onclick={() => (activeFolder = activeFolder === folder ? null : folder)}
+                >
+                  <Icon name="folder" size={11} />
+                  {folder}
+                </button>
+              {/each}
+              {#if hasUnfiledNotes}
+                <button
+                  type="button"
+                  class={["folder-chip", { active: activeFolder === UNFILED_FOLDER }]}
+                  onclick={() =>
+                    (activeFolder = activeFolder === UNFILED_FOLDER ? null : UNFILED_FOLDER)}
+                >
+                  Unfiled
+                </button>
+              {/if}
+            </div>
+          {/if}
+
           {#if allTags.length > 0}
             <div class="tag-strip" aria-label="Filter by tag">
               <button
@@ -665,7 +1010,7 @@
                 class={["tag-chip", { active: activeTag === null }]}
                 onclick={() => (activeTag = null)}
               >
-                All
+                All Tags
               </button>
               {#each allTags as tag}
                 <button
@@ -685,7 +1030,11 @@
         {#if sidebarTab === "notes"}
           {#if filteredNotes.length === 0}
             <div class="sidebar-empty">
-              {searchQuery.trim() ? "No matching notes found." : "No notes yet. Tap New Note to start writing."}
+              {searchQuery.trim()
+                ? "No matching notes found."
+                : activeFolder || activeTag
+                  ? "No notes match the selected filter."
+                  : "No notes yet. Tap New Note to start writing."}
             </div>
           {:else}
             {#if pinnedNotes.length > 0}
@@ -704,8 +1053,18 @@
                     <span class="note-item-snippet">{n.snippet}</span>
                   {/if}
                   <span class="note-item-meta">
-                    <span>{formatRelative(n.updated_at)}</span>
-                    <span>{n.tags.length > 0 ? n.tags.map((t) => `#${t}`).join(" ") : ""}</span>
+                    <span class="note-item-meta-left">
+                      <span>{formatRelative(n.updated_at)}</span>
+                      {#if n.folder}
+                        <span class="note-folder-badge">
+                          <Icon name="folder" size={10} />
+                          {n.folder}
+                        </span>
+                      {/if}
+                    </span>
+                    <span class="note-item-tags">
+                      {n.tags.length > 0 ? n.tags.map((t) => `#${t}`).join(" ") : ""}
+                    </span>
                   </span>
                 </button>
               {/each}
@@ -726,8 +1085,18 @@
                     <span class="note-item-snippet">{n.snippet}</span>
                   {/if}
                   <span class="note-item-meta">
-                    <span>{formatRelative(n.updated_at)}</span>
-                    <span>{n.tags.length > 0 ? n.tags.map((t) => `#${t}`).join(" ") : ""}</span>
+                    <span class="note-item-meta-left">
+                      <span>{formatRelative(n.updated_at)}</span>
+                      {#if n.folder}
+                        <span class="note-folder-badge">
+                          <Icon name="folder" size={10} />
+                          {n.folder}
+                        </span>
+                      {/if}
+                    </span>
+                    <span class="note-item-tags">
+                      {n.tags.length > 0 ? n.tags.map((t) => `#${t}`).join(" ") : ""}
+                    </span>
                   </span>
                 </button>
               {/each}
@@ -779,15 +1148,32 @@
           <span class="account-email" title={status.account_label ?? ""}>
             {status.account_label}
           </span>
-          <span class="vault-pill">
+          <span class="vault-pill" title={`Encryption key version ${status.key_version}`}>
             <Icon name="shield" size={11} />
-            E2EE
+            E2EE · v{status.key_version}
           </span>
         </div>
       </div>
     </aside>
 
     <section class="editor-pane" aria-label="Note editor">
+      {#if keyMismatchBanner}
+        <div class="sync-warning-banner" role="alert">
+          <span>{keyMismatchBanner}</span>
+          <button
+            type="button"
+            class="btn btn-primary"
+            onclick={() =>
+              handleLock(
+                true,
+                "Your passphrase was rotated on another device. Enter the latest passphrase to re-sync safely.",
+              )}
+          >
+            Re-sync Vault
+          </button>
+        </div>
+      {/if}
+
       {#if !activeNote}
         <div class="editor-empty">
           <div class="empty-icon">
@@ -795,16 +1181,27 @@
           </div>
           <h2>Select or create a note</h2>
           <p>
-            Every note and attachment is encrypted locally with Argon2id + AES-256-GCM before touching disk or your Koofr / Backblaze B2 cloud.
+            Organize with folders, link ideas with <code>[[Wiki Links]]</code>, attach encrypted files, and sync zero-knowledge across Windows and Android.
           </p>
-          <button type="button" class="btn btn-primary" onclick={createNewNote}>
-            <Icon name="plus" size={15} />
-            New Note
-          </button>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-primary" onclick={() => createNewNote()}>
+              <Icon name="plus" size={15} />
+              New Note
+            </button>
+            <button
+              type="button"
+              class="btn btn-secondary"
+              onclick={() => createNewNote(NOTE_TEMPLATES[1])}
+            >
+              <Icon name="sparkles" size={14} />
+              Daily Journal
+            </button>
+          </div>
           <div class="shortcut-hints">
             <span><kbd>Ctrl</kbd>+<kbd>N</kbd> New</span>
             <span><kbd>Ctrl</kbd>+<kbd>K</kbd> Search</span>
             <span><kbd>Ctrl</kbd>+<kbd>S</kbd> Save</span>
+            <span><kbd>Ctrl</kbd>+<kbd>P</kbd> Print</span>
           </div>
         </div>
       {:else}
@@ -859,6 +1256,16 @@
             </button>
             <button
               type="button"
+              class="btn btn-ghost print-btn"
+              onclick={handlePrint}
+              title="Print or Save as PDF (Ctrl+P)"
+              aria-label="Print note"
+            >
+              <Icon name="printer" size={15} />
+              <span class="desktop-label">Print</span>
+            </button>
+            <button
+              type="button"
               class="btn btn-ghost"
               onclick={handleExport}
               title="Export as Markdown"
@@ -889,25 +1296,52 @@
             bind:value={draftTitle}
             oninput={scheduleSave}
           />
-          <div class="tag-editor" aria-label="Note tags">
-            <Icon name="tag" size={13} />
-            {#each draftTags as tag}
-              <span class="editor-tag-pill">
-                #{tag}
-                <button type="button" aria-label={`Remove tag ${tag}`} onclick={() => removeTag(tag)}>
-                  <Icon name="x" size={11} />
-                </button>
-              </span>
-            {/each}
-            <input
-              id="note-tags-input"
-              class="tag-add-input"
-              type="text"
-              placeholder="Add tag + Enter"
-              bind:value={tagInput}
-              onkeydown={onTagKeydown}
-              onblur={addTagFromInput}
-            />
+          <div class="meta-editor-row">
+            <div class="folder-editor" aria-label="Note folder">
+              <Icon name="folder" size={13} />
+              <input
+                id="note-folder-input"
+                class="folder-input"
+                type="text"
+                list="folder-suggestions"
+                placeholder="Folder…"
+                bind:value={draftFolder}
+                onchange={commitFolder}
+                onblur={commitFolder}
+                onkeydown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    (e.currentTarget as HTMLInputElement).blur();
+                  }
+                }}
+              />
+              <datalist id="folder-suggestions">
+                {#each allFolders as f}
+                  <option value={f}></option>
+                {/each}
+              </datalist>
+            </div>
+
+            <div class="tag-editor" aria-label="Note tags">
+              <Icon name="tag" size={13} />
+              {#each draftTags as tag}
+                <span class="editor-tag-pill">
+                  #{tag}
+                  <button type="button" aria-label={`Remove tag ${tag}`} onclick={() => removeTag(tag)}>
+                    <Icon name="x" size={11} />
+                  </button>
+                </span>
+              {/each}
+              <input
+                id="note-tags-input"
+                class="tag-add-input"
+                type="text"
+                placeholder="Add tag + Enter"
+                bind:value={tagInput}
+                onkeydown={onTagKeydown}
+                onblur={addTagFromInput}
+              />
+            </div>
           </div>
         </div>
 
@@ -920,15 +1354,22 @@
             <button type="button" class="fmt-btn" title="Checklist" onclick={() => insertMarkdown("- [ ] ", "", "Task")}>☐ Task</button>
             <button type="button" class="fmt-btn" title="Quote" onclick={() => insertMarkdown("> ", "", "Quote")}>Quote</button>
             <button type="button" class="fmt-btn" title="Inline code" onclick={() => insertMarkdown("`", "`", "code")}>Code</button>
-            <button type="button" class="fmt-btn" title="Link" onclick={() => insertMarkdown("[", "](https://)", "label")}>Link</button>
             <button
               type="button"
-              class="fmt-btn"
+              class="fmt-btn fmt-icon-btn"
+              title="Insert [[Wiki Link]] to another note"
+              onclick={() => insertMarkdown("[[", "]]", "Note Title")}
+            >
+              <Icon name="link" size={12} />
+              Link
+            </button>
+            <button
+              type="button"
+              class="fmt-btn fmt-icon-btn"
               title="Attach encrypted image or file (max 5 MB)"
-              style="display:inline-flex;align-items:center;gap:4px;"
               onclick={() => fileInputEl?.click()}
             >
-              <Icon name="paperclip" size={13} />
+              <Icon name="paperclip" size={12} />
               Attach
             </button>
             <input
@@ -940,20 +1381,20 @@
           </div>
         {/if}
 
-        <div class={["editor-body-wrap", { split: editorMode === "split" }]}>
+        <div class={["editor-body-wrap", { split: editorMode === "split", reading: editorMode === "preview" }]}>
           {#if editorMode === "edit" || editorMode === "split"}
             <textarea
               id="note-body-textarea"
               bind:this={textareaEl}
               class="markdown-textarea"
-              placeholder="Start writing in Markdown…"
+              placeholder="Start writing in Markdown… Use [[Title]] to link notes or - [ ] for checklists."
               bind:value={draftBody}
               oninput={scheduleSave}
             ></textarea>
           {/if}
 
           {#if editorMode === "preview" || editorMode === "split"}
-            <article class="markdown-preview">
+            <article class="markdown-preview" bind:this={previewEl}>
               {#if draftBody.trim()}
                 {@html renderedHtml}
               {:else}
@@ -964,6 +1405,24 @@
             </article>
           {/if}
         </div>
+
+        {#if backlinks.length > 0}
+          <div class="backlinks-bar" aria-label="Linked from other notes">
+            <span class="backlinks-label">
+              <Icon name="link" size={12} />
+              Linked from
+            </span>
+            {#each backlinks as bl (bl.id)}
+              <button
+                type="button"
+                class="backlink-chip"
+                onclick={() => openNote(bl.id)}
+              >
+                {bl.title || "Untitled note"}
+              </button>
+            {/each}
+          </div>
+        {/if}
 
         {#if noteAttachments.length > 0}
           <div class="attachments-bar" aria-label="Encrypted attachments">

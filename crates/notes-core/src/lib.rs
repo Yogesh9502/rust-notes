@@ -22,11 +22,11 @@ pub use crate::{
     crypto::KdfParams,
     error::{NotesError, Result},
     index::SearchIndex,
-    model::{normalize_tags, Note, NoteSummary},
+    model::{normalize_folder, normalize_tags, Note, NoteSummary},
     store::NoteStore,
     sync::{
-        clone_vault_from_cloud, mirror_vault, sync_vault, CloudSync, RemoteObject, S3Config,
-        S3Sync, SyncReport, WebDavConfig, WebDavSync,
+        clone_vault_from_cloud, mirror_vault, replace_vault_from_cloud, sync_vault, CloudSync,
+        RemoteObject, S3Config, S3Sync, SyncReport, WebDavConfig, WebDavSync,
     },
     vault::{VaultAccount, VaultMeta},
 };
@@ -129,6 +129,30 @@ impl VaultSession {
         self.store.save(&note, self.account.master_key())?;
         self.index.upsert(&note)?;
         Ok(note)
+    }
+
+    /// Assigns or clears a note's folder/notebook, re-encrypts it, and refreshes search.
+    pub fn set_folder(&mut self, id: Uuid, folder: Option<String>) -> Result<Note> {
+        let mut note = self.get_note(id)?;
+        note.set_folder(folder);
+        self.store.save(&note, self.account.master_key())?;
+        self.index.upsert(&note)?;
+        Ok(note)
+    }
+
+    /// Finds all active notes containing a `[[Wiki Link]]` matching this note's title.
+    pub fn get_backlinks(&self, id: Uuid) -> Result<Vec<NoteSummary>> {
+        let target = self.get_note(id)?;
+        let needle = format!("[[{}]]", target.title.trim().to_lowercase());
+        if target.title.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        let notes = self.store.load_all(self.account.master_key(), false)?;
+        Ok(notes
+            .into_iter()
+            .filter(|n| n.id != id && n.body.to_lowercase().contains(&needle))
+            .map(|n| n.summary())
+            .collect())
     }
 
     /// Soft-deletes a note (keeps an encrypted tombstone for Trash restore and cloud sync).
@@ -425,5 +449,55 @@ mod tests {
         });
         let legacy: Note = serde_json::from_value(legacy_json).unwrap();
         assert!(!legacy.pinned);
+        assert_eq!(legacy.folder, None);
+    }
+
+    #[test]
+    fn phase_6_folders_backlinks_and_hash_stability() {
+        let dir = tempdir().unwrap();
+        let mut session =
+            VaultSession::create(dir.path(), "p6@notes.local", "super-secret-pass", None).unwrap();
+
+        let mut base = Note::new("Hash Check", "Same body.", vec!["rust".into()]);
+        let hash_without_folder = base.content_hash.clone();
+        base.folder = None;
+        base.refresh_hash();
+        assert_eq!(base.content_hash, hash_without_folder);
+
+        let target = session
+            .create_note("Rust Learning", "Master ownership and async.", vec!["rust".into()])
+            .unwrap();
+        let linker = session
+            .create_note(
+                "Daily Plan",
+                "Read chapters for [[rust learning]] tonight.",
+                vec!["plan".into()],
+            )
+            .unwrap();
+        let _unrelated = session
+            .create_note("Groceries", "Buy coffee.", vec!["home".into()])
+            .unwrap();
+
+        // Set & clear folder normalization + FTS searchability + Markdown export.
+        let moved = session
+            .set_folder(target.id, Some("  /Study Notes/  ".into()))
+            .unwrap();
+        assert_eq!(moved.folder.as_deref(), Some("Study Notes"));
+        assert_eq!(session.search_notes("Study").unwrap()[0].id, target.id);
+        assert_eq!(
+            session.search_notes("Study").unwrap()[0].folder.as_deref(),
+            Some("Study Notes")
+        );
+        let md = moved.to_markdown();
+        assert!(md.contains("folder: \"Study Notes\""));
+
+        let cleared = session.set_folder(target.id, Some("   ".into())).unwrap();
+        assert_eq!(cleared.folder, None);
+
+        // Case-insensitive [[Wiki Link]] backlink discovery.
+        let backlinks = session.get_backlinks(target.id).unwrap();
+        assert_eq!(backlinks.len(), 1);
+        assert_eq!(backlinks[0].id, linker.id);
+        assert!(session.get_backlinks(linker.id).unwrap().is_empty());
     }
 }

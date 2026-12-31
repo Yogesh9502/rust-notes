@@ -40,6 +40,7 @@ impl SearchIndex {
             CREATE TABLE IF NOT EXISTS notes_meta (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
+                folder TEXT,
                 tags_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 snippet TEXT NOT NULL,
@@ -87,14 +88,18 @@ impl SearchIndex {
         let id_str = note.id.to_string();
         let summary = note.summary();
         let tags_json = serde_json::to_string(&note.tags)?;
-        let tags_text = note.tags.join(" ");
+        let tags_text = match &note.folder {
+            Some(f) => format!("{} {}", f, note.tags.join(" ")),
+            None => note.tags.join(" "),
+        };
 
         tx.execute(
             r#"
-            INSERT INTO notes_meta (id, title, tags_json, updated_at, snippet, pinned)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            INSERT INTO notes_meta (id, title, folder, tags_json, updated_at, snippet, pinned)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
+                folder = excluded.folder,
                 tags_json = excluded.tags_json,
                 updated_at = excluded.updated_at,
                 snippet = excluded.snippet,
@@ -103,6 +108,7 @@ impl SearchIndex {
             params![
                 id_str,
                 note.title,
+                note.folder,
                 tags_json,
                 note.updated_at.to_rfc3339(),
                 summary.snippet,
@@ -137,7 +143,7 @@ impl SearchIndex {
 
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT m.id, m.title, m.tags_json, m.updated_at, m.snippet, m.pinned
+            SELECT m.id, m.title, m.folder, m.tags_json, m.updated_at, m.snippet, m.pinned
             FROM notes_fts f
             INNER JOIN notes_meta m ON m.id = f.id
             WHERE notes_fts MATCH ?1
@@ -148,16 +154,17 @@ impl SearchIndex {
         let rows = stmt.query_map(params![fts_query], |row| {
             let id_str: String = row.get(0)?;
             let title: String = row.get(1)?;
-            let tags_json: String = row.get(2)?;
-            let updated_str: String = row.get(3)?;
-            let snippet: String = row.get(4)?;
-            let pinned: i32 = row.get(5)?;
-            Ok((id_str, title, tags_json, updated_str, snippet, pinned != 0))
+            let folder: Option<String> = row.get(2)?;
+            let tags_json: String = row.get(3)?;
+            let updated_str: String = row.get(4)?;
+            let snippet: String = row.get(5)?;
+            let pinned: i32 = row.get(6)?;
+            Ok((id_str, title, folder, tags_json, updated_str, snippet, pinned != 0))
         })?;
 
         let mut results = Vec::new();
         for row in rows {
-            let (id_str, title, tags_json, updated_str, snippet, pinned) = row?;
+            let (id_str, title, folder, tags_json, updated_str, snippet, pinned) = row?;
             let id = Uuid::parse_str(&id_str)
                 .map_err(|e| NotesError::InvalidNoteFormat(format!("invalid UUID in index: {e}")))?;
             let tags: Vec<String> = serde_json::from_str(&tags_json)?;
@@ -170,6 +177,7 @@ impl SearchIndex {
             results.push(NoteSummary {
                 id,
                 title,
+                folder,
                 tags,
                 updated_at,
                 snippet,
