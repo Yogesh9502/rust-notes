@@ -6,6 +6,15 @@ All notable changes to **Rust Notes** follow [Semantic Versioning](https://semve
 - **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
 - **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
 
+## v1.6.1 — 2026-12-31
+
+### Fixed
+- **Windows Taskbar & Desktop Shortcut Logo (`icon.ico`)**: Rebuilt `icon.ico` using proper Windows-standard **32-bit BGRA BMP/DIB** frames (`planes=1`, `bpp=32`) for `16px`–`128px` + PNG for `256px` (previously all frames were PNG with `planes=0`, which Windows Shell / shortcuts can reject or cache awkwardly).
+- **Android CI Signing Verification**: Fixed the `apksigner verify` step in GitHub Actions (removed the silent `grep` pipe under `pipefail` and enabled explicit V1 + V2 signing on `signingConfigs.release`).
+
+### Improved
+- **Interactive README Downloads**: Added the **Rust Notes** logo, live release & download badges, and direct clickable download buttons for **Windows (`.exe` / `.msi`)** and **Android (`.apk`)**.
+
 ## v1.6.0 — 2026-12-31
 
 ### Fixed

@@ -165,7 +165,7 @@ jobs:
               }
           }
           '''
-              txt = txt.replace('android {', ks_block + '\nandroid {\n    signingConfigs {\n        val sf = keystoreProperties.getProperty("storeFile")\n        if (!sf.isNullOrBlank()) {\n            create("release") {\n                storeFile = file(sf)\n                storePassword = keystoreProperties.getProperty("storePassword") ?: ""\n                keyAlias = keystoreProperties.getProperty("keyAlias") ?: ""\n                keyPassword = keystoreProperties.getProperty("keyPassword") ?: ""\n            }\n        }\n    }', 1)
+              txt = txt.replace('android {', ks_block + '\nandroid {\n    signingConfigs {\n        val sf = keystoreProperties.getProperty("storeFile")\n        if (!sf.isNullOrBlank()) {\n            create("release") {\n                storeFile = file(sf)\n                storePassword = keystoreProperties.getProperty("storePassword") ?: ""\n                keyAlias = keystoreProperties.getProperty("keyAlias") ?: ""\n                keyPassword = keystoreProperties.getProperty("keyPassword") ?: ""\n                enableV1Signing = true\n                enableV2Signing = true\n            }\n        }\n    }', 1)
               txt = txt.replace(
                   'getByName("release") {',
                   'getByName("release") {\n            signingConfig = signingConfigs.findByName("release")',
@@ -187,6 +187,7 @@ jobs:
       - name: Rename APK to clean release name & verify signature
         shell: bash
         run: |
+          set +o pipefail
           VERSION="$(node -p "require('./apps/tauri-app/src-tauri/tauri.conf.json').version")"
           mkdir -p apps/tauri-app/src-tauri/android-dist
           SRC_APK="$(find apps/tauri-app/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' ! -name '*unsigned*' | head -n 1)"
@@ -200,8 +201,14 @@ jobs:
           ls -lh apps/tauri-app/src-tauri/android-dist/
           APKSIGNER="$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner | sort -V | tail -n 1 || true)"
           if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "$DEST_APK" | grep -E "Signer #1 certificate SHA-256|Signer #1 certificate DN"
+            echo "Verifying APK with: $APKSIGNER"
+            "$APKSIGNER" verify --verbose --print-certs "$DEST_APK" 2>&1 || {
+              echo "apksigner verification reported an issue above." >&2
+              exit 1
+            }
           fi
+          echo "Checking APK zip entries (sanity):"
+          ls -lh "$DEST_APK"
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
