@@ -9,7 +9,7 @@ use notes_core::{
     WebDavSync, DEFAULT_GITHUB_REPO,
 };
 use serde::{Deserialize, Serialize};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -295,6 +295,12 @@ async fn check_for_updates(
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct DownloadProgressDto {
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DownloadResultDto {
     pub path: String,
     pub size_bytes: u64,
@@ -314,15 +320,25 @@ async fn download_update(
         .or_else(|_| app.path().app_cache_dir())
         .map_err(err_str)?;
     let dest = download_dir.join(&safe_name);
-    let size_bytes = download_release_asset(&url, DEFAULT_GITHUB_REPO, &dest, APP_VERSION).await?;
+    let app_handle = app.clone();
+    let size_bytes =
+        download_release_asset(&url, DEFAULT_GITHUB_REPO, &dest, APP_VERSION, move |dl, total| {
+            let _ = app_handle.emit(
+                "update-download-progress",
+                DownloadProgressDto {
+                    downloaded_bytes: dl,
+                    total_bytes: total,
+                },
+            );
+        })
+        .await?;
     Ok(DownloadResultDto {
         path: dest.display().to_string(),
         size_bytes,
     })
 }
 
-#[tauri::command]
-async fn launch_downloaded_update(app: tauri::AppHandle, path: String) -> Result<(), String> {
+fn validate_downloaded_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {
     let target = PathBuf::from(path.trim());
     if !target.exists() {
         return Err("Downloaded installer file was not found.".into());
@@ -333,8 +349,14 @@ async fn launch_downloaded_update(app: tauri::AppHandle, path: String) -> Result
         .or_else(|_| app.path().app_cache_dir())
         .map_err(err_str)?;
     if !target.starts_with(&allowed_dir) {
-        return Err("Refusing to launch file outside Downloads directory.".into());
+        return Err("Refusing to access file outside Downloads directory.".into());
     }
+    Ok(target)
+}
+
+#[tauri::command]
+async fn launch_downloaded_update(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let target = validate_downloaded_path(&app, &path)?;
     let ext = target
         .extension()
         .and_then(|s| s.to_str())
@@ -343,18 +365,31 @@ async fn launch_downloaded_update(app: tauri::AppHandle, path: String) -> Result
 
     #[cfg(target_os = "windows")]
     {
+        if ext != "exe" && ext != "msi" {
+            return Err("Unsupported installer format.".into());
+        }
+        // Use ShellExecute via cmd start / rundll32 so Windows UAC elevation prompts cleanly
+        // (direct Command::new fails with OS error 740 if the installer needs elevation).
         if ext == "msi" {
             std::process::Command::new("msiexec")
                 .args(["/i", target.to_string_lossy().as_ref()])
                 .spawn()
                 .map_err(err_str)?;
-        } else if ext == "exe" {
-            std::process::Command::new(&target)
+        } else {
+            std::process::Command::new("rundll32")
+                .args([
+                    "url.dll,FileProtocolHandler",
+                    target.to_string_lossy().as_ref(),
+                ])
                 .spawn()
                 .map_err(err_str)?;
-        } else {
-            return Err("Unsupported installer format.".into());
         }
+        // Close the running app after a short delay so the installer can replace Rust Notes.exe cleanly.
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            handle.exit(0);
+        });
         Ok(())
     }
 
@@ -379,8 +414,44 @@ async fn launch_downloaded_update(app: tauri::AppHandle, path: String) -> Result
         }
         #[cfg(target_os = "android")]
         {
-            Err("APK saved — open it from your Downloads app to install.".into())
+            Err("APK download uses Android's Downloads notification — tap it to install.".into())
         }
+    }
+}
+
+#[tauri::command]
+async fn reveal_downloaded_update(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let target = validate_downloaded_path(&app, &path)?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .args([format!("/select,{}", target.to_string_lossy())])
+            .spawn()
+            .map_err(err_str)?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .args(["-R", target.to_string_lossy().as_ref()])
+            .spawn()
+            .map_err(err_str)?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+    {
+        if let Some(parent) = target.parent() {
+            std::process::Command::new("xdg-open")
+                .arg(parent)
+                .spawn()
+                .map_err(err_str)?;
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "android")]
+    {
+        let _ = target;
+        Err("Open your Android Downloads app to view the APK.".into())
     }
 }
 
@@ -864,6 +935,7 @@ pub fn run() {
             check_for_updates,
             download_update,
             launch_downloaded_update,
+            reveal_downloaded_update,
             open_release_url,
             export_pairing_code,
             import_pairing_code,

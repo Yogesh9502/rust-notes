@@ -6,6 +6,19 @@ All notable changes to **Rust Notes** follow [Semantic Versioning](https://semve
 - **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
 - **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
 
+## v1.5.0 — 2026-12-31
+
+### Added
+- **Merged Custom Windows Title Bar**: Replaced the default Windows OS top bar with a frameless, theme-matched title bar featuring drag/double-click maximize, custom logo, and crisp Minimize / Maximize / Close controls (desktop only).
+- **6 Paired Light & Dark Themes + Independent Mode**: Added a dedicated **Appearance** tab in Settings with **Paper**, **Rust**, **Sepia**, **Forest**, **Slate**, and **Ocean** palettes, each carefully tuned for both **Light** and **Dark** modes. Switching **Light / Dark / System** never changes your chosen theme palette — plus an optional **OLED Pure Black** switch for Dark mode!
+
+### Fixed
+- **Direct In-App Updates (Desktop & Android)**:
+  - **Windows**: Downloads now stream chunk-by-chunk with a live MB/% progress bar, launch cleanly via Windows ShellExecute (fixes UAC elevation errors), close Rust Notes automatically so the installer overwrites cleanly, and include a **Show in Folder** button.
+  - **Android**: Added a native `DownloadManager` bridge (`RustNotesAndroid`) that saves APKs directly to your real public **Downloads** folder with a live notification bar and auto-launches the install prompt — plus **Open Releases** opens directly in your browser.
+- **Clean Android APK Filename**: Renamed GitHub Release APKs from `app-universal-debug.apk` to **`Rust-Notes-v1.5.0-android.apk`**.
+- **Explicit Windows Installer Icon**: Configured NSIS `installerIcon` and expanded `bundle.icon` sizes in `tauri.conf.json` so setup executables carry the updated rounded logo.
+
 ## v1.4.1 — 2026-12-31
 
 ### Changed

@@ -33,6 +33,9 @@ export const api = {
   launchDownloadedUpdate: (path: string) =>
     invoke<void>("launch_downloaded_update", { path }),
 
+  revealDownloadedUpdate: (path: string) =>
+    invoke<void>("reveal_downloaded_update", { path }),
+
   openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
 
   vaultStatus: () => invoke<VaultStatus>("vault_status"),

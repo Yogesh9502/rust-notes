@@ -3,11 +3,21 @@
   import { marked } from "marked";
   import logoUrl from "./assets/logo.png";
   import { api } from "./lib/api";
+  import {
+    ACCENT_OPTIONS,
+    THEME_OPTIONS,
+    applyAppearanceToDom,
+    loadAppearance,
+    persistAppearance,
+    resolveColorMode,
+    type AppearanceState,
+  } from "./lib/appearance";
   import CloudModal from "./lib/CloudModal.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
   import HistoryModal from "./lib/HistoryModal.svelte";
   import Icon from "./lib/Icon.svelte";
   import { NOTE_TEMPLATES, type NoteTemplate } from "./lib/templates";
+  import TitleBar from "./lib/TitleBar.svelte";
   import VaultGate from "./lib/VaultGate.svelte";
   import type {
     AppInfo,
@@ -20,50 +30,28 @@
 
   type EditorMode = "edit" | "split" | "preview";
   type SidebarTab = "notes" | "trash";
-  type SettingsTab = "cloud" | "security" | "updates";
+  type SettingsTab = "appearance" | "cloud" | "security" | "updates";
   type SmartView = "all" | "tasks" | "files" | "untagged";
   type SortBy = "newest" | "oldest" | "title";
-  type ReaderFont = "serif" | "sans" | "mono";
-  type ReaderSize = "sm" | "md" | "lg";
-  type ThemeName = "light" | "sepia" | "slate" | "dark" | "oled";
-  type AccentName = "teal" | "terracotta" | "indigo" | "amber";
-  type CardDensity = "comfortable" | "compact";
-
-  const THEME_OPTIONS: { id: ThemeName; label: string }[] = [
-    { id: "light", label: "Paper" },
-    { id: "sepia", label: "Sepia" },
-    { id: "slate", label: "Slate" },
-    { id: "dark", label: "Dark" },
-    { id: "oled", label: "OLED" },
-  ];
-
-  const ACCENT_OPTIONS: { id: AccentName; label: string; swatch: string }[] = [
-    { id: "teal", label: "Forest Teal", swatch: "#2a594c" },
-    { id: "terracotta", label: "Terracotta", swatch: "#b04a32" },
-    { id: "indigo", label: "Indigo Ink", swatch: "#364f8a" },
-    { id: "amber", label: "Warm Amber", swatch: "#9f6415" },
-  ];
 
   const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
   const UNFILED_FOLDER = "__unfiled__";
 
-  let theme = $state<ThemeName>(
-    typeof localStorage !== "undefined"
-      ? ((localStorage.getItem("rust-notes-theme") as ThemeName) || "light")
-      : "light",
+  const initialApp = loadAppearance();
+  let appearance = $state<AppearanceState>(initialApp);
+  let systemDark = $state(
+    typeof window !== "undefined"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false,
   );
+  let resolvedMode = $derived(resolveColorMode(appearance.mode, systemDark));
+  let cardDensity = $derived(appearance.density);
+  let readerFont = $derived(appearance.readerFont);
+  let readerSize = $derived(appearance.readerSize);
 
-  let accent = $state<AccentName>(
-    typeof localStorage !== "undefined"
-      ? ((localStorage.getItem("rust-notes-accent") as AccentName) || "teal")
-      : "teal",
-  );
-
-  let cardDensity = $state<CardDensity>(
-    typeof localStorage !== "undefined"
-      ? ((localStorage.getItem("rust-notes-density") as CardDensity) || "comfortable")
-      : "comfortable",
-  );
+  function updateAppearance(patch: Partial<AppearanceState>) {
+    appearance = { ...appearance, ...patch };
+  }
 
   let lastSyncedAt = $state<string | null>(
     typeof localStorage !== "undefined"
@@ -84,19 +72,8 @@
       : "newest",
   );
 
-  let readerFont = $state<ReaderFont>(
-    typeof localStorage !== "undefined"
-      ? ((localStorage.getItem("rust-notes-font") as ReaderFont) || "serif")
-      : "serif",
-  );
-
-  let readerSize = $state<ReaderSize>(
-    typeof localStorage !== "undefined"
-      ? ((localStorage.getItem("rust-notes-font-size") as ReaderSize) || "md")
-      : "md",
-  );
-
   let appInfo = $state<AppInfo | null>(null);
+  let isDesktop = $derived(appInfo ? appInfo.platform !== "android" : false);
   let updateResult = $state<UpdateCheckResult | null>(null);
   let updateBannerDismissed = $state(false);
   let status = $state<VaultStatus | null>(null);
@@ -158,17 +135,16 @@
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
 
   $effect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("rust-notes-theme", theme);
+    applyAppearanceToDom(appearance, resolvedMode);
+    persistAppearance(appearance);
   });
 
   $effect(() => {
-    document.documentElement.setAttribute("data-accent", accent);
-    localStorage.setItem("rust-notes-accent", accent);
-  });
-
-  $effect(() => {
-    localStorage.setItem("rust-notes-density", cardDensity);
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const handler = (e: MediaQueryListEvent) => (systemDark = e.matches);
+    mq.addEventListener("change", handler);
+    return () => mq.removeEventListener("change", handler);
   });
 
   $effect(() => {
@@ -183,14 +159,6 @@
 
   $effect(() => {
     localStorage.setItem("rust-notes-sort", sortBy);
-  });
-
-  $effect(() => {
-    localStorage.setItem("rust-notes-font", readerFont);
-  });
-
-  $effect(() => {
-    localStorage.setItem("rust-notes-font-size", readerSize);
   });
 
   $effect(() => {
@@ -419,7 +387,7 @@
   }
 
   function toggleTheme() {
-    theme = theme === "dark" || theme === "oled" ? "light" : "dark";
+    updateAppearance({ mode: resolvedMode === "dark" ? "light" : "dark" });
   }
 
   async function handleUnlocked(next: VaultStatus, msg?: string) {
@@ -1203,45 +1171,52 @@
   }
 </script>
 
-{#if !status}
-  <div class="gate-backdrop">
-    <p style="color:var(--ink-muted);font-size:14px;">Loading Rust Notes…</p>
-  </div>
-{:else if !status.unlocked}
-  <VaultGate
-    {status}
-    {theme}
-    appVersion={appInfo?.version ?? ""}
-    initialMode={gateInitialMode}
-    initialNotice={gateInitialNotice}
-    onToggleTheme={toggleTheme}
-    onUnlocked={handleUnlocked}
-  />
-{:else}
-  <main class={["workspace", { "mobile-editing": mobileEditing, "focus-mode": focusMode }]}>
-    <aside class="sidebar" aria-label="Notes sidebar">
-      <div class="sidebar-top">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">
-            <img src={logoUrl} alt="" />
+<div class="app-shell">
+  {#if isDesktop}
+    <TitleBar
+      version={appInfo?.version ?? ""}
+      surface={!status || !status.unlocked ? "gate" : "workspace"}
+    />
+  {/if}
+  {#if !status}
+    <div class="gate-backdrop">
+      <p style="color:var(--ink-muted);font-size:14px;">Loading Rust Notes…</p>
+    </div>
+  {:else if !status.unlocked}
+    <VaultGate
+      {status}
+      mode={resolvedMode}
+      appVersion={appInfo?.version ?? ""}
+      initialMode={gateInitialMode}
+      initialNotice={gateInitialNotice}
+      onToggleTheme={toggleTheme}
+      onUnlocked={handleUnlocked}
+    />
+  {:else}
+    <main class={["workspace", { "mobile-editing": mobileEditing, "focus-mode": focusMode }]}>
+      <aside class="sidebar" aria-label="Notes sidebar">
+        <div class="sidebar-top">
+          <div class="brand">
+            <div class="brand-mark" aria-hidden="true">
+              <img src={logoUrl} alt="" />
+            </div>
+            <div class="brand-text">
+              <h1 class="brand-title" style="font-size:15.5px;">Rust Notes</h1>
+              {#if appInfo}
+                <span class="version-pill">v{appInfo.version}</span>
+              {/if}
+            </div>
           </div>
-          <div class="brand-text">
-            <h1 class="brand-title" style="font-size:15.5px;">Rust Notes</h1>
-            {#if appInfo}
-              <span class="version-pill">v{appInfo.version}</span>
-            {/if}
-          </div>
-        </div>
-        <div class="toolbar-group">
-          <button
-            type="button"
-            class="icon-btn"
-            title="Toggle light/dark theme"
-            aria-label="Toggle theme"
-            onclick={toggleTheme}
-          >
-            <Icon name={theme === "dark" ? "sun" : "moon"} size={16} />
-          </button>
+          <div class="toolbar-group">
+            <button
+              type="button"
+              class="icon-btn"
+              title="Toggle light/dark mode (keeps current theme)"
+              aria-label="Toggle light/dark mode"
+              onclick={toggleTheme}
+            >
+              <Icon name={resolvedMode === "dark" ? "sun" : "moon"} size={16} />
+            </button>
           <button
             type="button"
             class="icon-btn"
@@ -1809,29 +1784,66 @@
               </button>
               {#if showDisplayMenu}
                 <div class="display-popover appearance-popover" role="dialog" aria-label="Appearance">
-                  <div class="display-label">Theme</div>
+                  <div class="display-label">Mode</div>
+                  <div class="segmented" style="width:100%;">
+                    <button
+                      type="button"
+                      class={{ active: appearance.mode === "light" }}
+                      onclick={() => updateAppearance({ mode: "light" })}
+                    >
+                      Light
+                    </button>
+                    <button
+                      type="button"
+                      class={{ active: appearance.mode === "dark" }}
+                      onclick={() => updateAppearance({ mode: "dark" })}
+                    >
+                      Dark
+                    </button>
+                    <button
+                      type="button"
+                      class={{ active: appearance.mode === "system" }}
+                      onclick={() => updateAppearance({ mode: "system" })}
+                    >
+                      Auto
+                    </button>
+                  </div>
+
+                  <div class="display-label" style="margin-top:10px;">Theme</div>
                   <div class="theme-chips">
                     {#each THEME_OPTIONS as opt (opt.id)}
                       <button
                         type="button"
-                        class={["theme-chip", { active: theme === opt.id }]}
-                        onclick={() => (theme = opt.id)}
+                        class={["theme-chip", { active: appearance.theme === opt.id }]}
+                        onclick={() => updateAppearance({ theme: opt.id })}
                       >
                         {opt.label}
                       </button>
                     {/each}
                   </div>
 
+                  {#if resolvedMode === "dark"}
+                    <label class="checkbox-row" style="margin-top:8px;font-size:12px;">
+                      <input
+                        type="checkbox"
+                        checked={appearance.oled}
+                        onchange={(e) =>
+                          updateAppearance({ oled: (e.currentTarget as HTMLInputElement).checked })}
+                      />
+                      <span>OLED pure black</span>
+                    </label>
+                  {/if}
+
                   <div class="display-label" style="margin-top:10px;">Accent</div>
                   <div class="accent-swatches">
                     {#each ACCENT_OPTIONS as opt (opt.id)}
                       <button
                         type="button"
-                        class={["accent-swatch", { active: accent === opt.id }]}
+                        class={["accent-swatch", { active: appearance.accent === opt.id }]}
                         title={opt.label}
                         aria-label={opt.label}
-                        style={`--swatch:${opt.swatch}`}
-                        onclick={() => (accent = opt.id)}
+                        style={`background:${opt.swatch}`}
+                        onclick={() => updateAppearance({ accent: opt.id })}
                       ></button>
                     {/each}
                   </div>
@@ -1840,22 +1852,22 @@
                   <div class="segmented" style="width:100%;">
                     <button
                       type="button"
-                      class={{ active: readerFont === "serif" }}
-                      onclick={() => (readerFont = "serif")}
+                      class={{ active: appearance.readerFont === "serif" }}
+                      onclick={() => updateAppearance({ readerFont: "serif" })}
                     >
                       Serif
                     </button>
                     <button
                       type="button"
-                      class={{ active: readerFont === "sans" }}
-                      onclick={() => (readerFont = "sans")}
+                      class={{ active: appearance.readerFont === "sans" }}
+                      onclick={() => updateAppearance({ readerFont: "sans" })}
                     >
                       Sans
                     </button>
                     <button
                       type="button"
-                      class={{ active: readerFont === "mono" }}
-                      onclick={() => (readerFont = "mono")}
+                      class={{ active: appearance.readerFont === "mono" }}
+                      onclick={() => updateAppearance({ readerFont: "mono" })}
                     >
                       Mono
                     </button>
@@ -1865,22 +1877,22 @@
                   <div class="segmented" style="width:100%;">
                     <button
                       type="button"
-                      class={{ active: readerSize === "sm" }}
-                      onclick={() => (readerSize = "sm")}
+                      class={{ active: appearance.readerSize === "sm" }}
+                      onclick={() => updateAppearance({ readerSize: "sm" })}
                     >
                       Small
                     </button>
                     <button
                       type="button"
-                      class={{ active: readerSize === "md" }}
-                      onclick={() => (readerSize = "md")}
+                      class={{ active: appearance.readerSize === "md" }}
+                      onclick={() => updateAppearance({ readerSize: "md" })}
                     >
                       Normal
                     </button>
                     <button
                       type="button"
-                      class={{ active: readerSize === "lg" }}
-                      onclick={() => (readerSize = "lg")}
+                      class={{ active: appearance.readerSize === "lg" }}
+                      onclick={() => updateAppearance({ readerSize: "lg" })}
                     >
                       Large
                     </button>
@@ -1890,15 +1902,15 @@
                   <div class="segmented two" style="width:100%;">
                     <button
                       type="button"
-                      class={{ active: cardDensity === "comfortable" }}
-                      onclick={() => (cardDensity = "comfortable")}
+                      class={{ active: appearance.density === "comfortable" }}
+                      onclick={() => updateAppearance({ density: "comfortable" })}
                     >
                       Roomy
                     </button>
                     <button
                       type="button"
-                      class={{ active: cardDensity === "compact" }}
-                      onclick={() => (cardDensity = "compact")}
+                      class={{ active: appearance.density === "compact" }}
+                      onclick={() => updateAppearance({ density: "compact" })}
                     >
                       Compact
                     </button>
@@ -2219,9 +2231,12 @@
       {autoLockMinutes}
       {appInfo}
       {updateResult}
+      {appearance}
+      {resolvedMode}
       initialTab={settingsInitialTab}
       onClose={() => (showCloudModal = false)}
       onToast={showToast}
+      onAppearanceChange={updateAppearance}
       onMirrored={() => void refreshNotes()}
       onRotated={(next) => {
         status = next;
@@ -2303,3 +2318,4 @@
     </div>
   {/if}
 {/if}
+</div>

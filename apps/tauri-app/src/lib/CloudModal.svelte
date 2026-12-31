@@ -1,6 +1,13 @@
 <script lang="ts">
+  import { listen } from "@tauri-apps/api/event";
   import QRCode from "qrcode";
   import { api } from "./api";
+  import {
+    ACCENT_OPTIONS,
+    THEME_OPTIONS,
+    type AppearanceState,
+    type ResolvedMode,
+  } from "./appearance";
   import Icon from "./Icon.svelte";
   import PasswordInput from "./PasswordInput.svelte";
   import {
@@ -11,7 +18,7 @@
     type VaultStatus,
   } from "./types";
 
-  type SettingsTab = "cloud" | "security" | "updates";
+  type SettingsTab = "appearance" | "cloud" | "security" | "updates";
 
   let {
     cloudPrefix,
@@ -20,9 +27,12 @@
     autoLockMinutes,
     appInfo,
     updateResult,
+    appearance,
+    resolvedMode,
     initialTab = "cloud",
     onClose,
     onSaved,
+    onAppearanceChange,
     onRotated,
     onMirrored,
     onUpdateResult,
@@ -34,9 +44,12 @@
     autoLockMinutes: number;
     appInfo: AppInfo | null;
     updateResult: UpdateCheckResult | null;
+    appearance: AppearanceState;
+    resolvedMode: ResolvedMode;
     initialTab?: SettingsTab;
     onClose: () => void;
     onSaved: (settings: CloudSettings, autoLockMins: number) => void;
+    onAppearanceChange: (patch: Partial<AppearanceState>) => void;
     onRotated: (nextStatus: VaultStatus) => void;
     onMirrored: () => void;
     onUpdateResult: (res: UpdateCheckResult) => void;
@@ -53,6 +66,8 @@
   let mirroring = $state(false);
   let checkingUpdate = $state(false);
   let downloadingUpdate = $state(false);
+  let downloadProgressBytes = $state(0);
+  let downloadTotalBytes = $state<number | null>(null);
   let downloadedPath = $state("");
   let downloadedSize = $state(0);
   let error = $state("");
@@ -233,10 +248,44 @@
     }
   }
 
+  $effect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<{ downloaded_bytes: number; total_bytes: number | null }>(
+      "update-download-progress",
+      (ev) => {
+        downloadProgressBytes = ev.payload.downloaded_bytes;
+        downloadTotalBytes = ev.payload.total_bytes;
+      },
+    )
+      .then((fn) => (unlisten = fn))
+      .catch(() => {});
+    return () => {
+      if (unlisten) unlisten();
+    };
+  });
+
   async function downloadInstaller() {
     if (!updateResult?.download_url || !updateResult?.asset_name) return;
-    downloadingUpdate = true;
     error = "";
+
+    // On Android, delegate to native DownloadManager so the APK lands in public Downloads
+    // with a live notification bar and auto-opens the system installer prompt when complete.
+    if (window.RustNotesAndroid) {
+      try {
+        window.RustNotesAndroid.downloadAndInstallApk(
+          updateResult.download_url,
+          updateResult.asset_name,
+        );
+        onToast(`Downloading ${updateResult.asset_name} — watch your notifications.`);
+      } catch (err) {
+        error = String(err);
+      }
+      return;
+    }
+
+    downloadingUpdate = true;
+    downloadProgressBytes = 0;
+    downloadTotalBytes = null;
     try {
       const res = await api.downloadUpdate(
         updateResult.download_url,
@@ -257,7 +306,17 @@
     error = "";
     try {
       await api.launchDownloadedUpdate(downloadedPath);
-      onToast("Launching installer…");
+      onToast("Starting installer and closing app to update…");
+    } catch (err) {
+      error = String(err);
+    }
+  }
+
+  async function revealInstaller() {
+    if (!downloadedPath) return;
+    error = "";
+    try {
+      await api.revealDownloadedUpdate(downloadedPath);
     } catch (err) {
       error = String(err);
     }
@@ -265,6 +324,10 @@
 
   async function openReleases(url: string) {
     error = "";
+    if (window.RustNotesAndroid) {
+      window.RustNotesAndroid.openUrl(url);
+      return;
+    }
     try {
       await api.openReleaseUrl(url);
     } catch {
@@ -281,6 +344,12 @@
   function formatMb(bytes: number): string {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
+
+  let downloadPct = $derived(
+    downloadTotalBytes && downloadTotalBytes > 0
+      ? Math.min(100, Math.round((downloadProgressBytes / downloadTotalBytes) * 100))
+      : null,
+  );
 
   async function copyPairing() {
     if (!generatedCode) return;
@@ -328,7 +397,19 @@
       </button>
     </div>
 
-    <div class="segmented" role="tablist" aria-label="Settings section">
+    <div class="segmented four" role="tablist" aria-label="Settings section">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === "appearance"}
+        class={{ active: tab === "appearance" }}
+        onclick={() => {
+          tab = "appearance";
+          error = "";
+        }}
+      >
+        Appearance
+      </button>
       <button
         type="button"
         role="tab"
@@ -378,7 +459,165 @@
       <p style="font-size:13px;color:var(--ink-muted);margin:8px 0;">Loading settings…</p>
     {:else}
       <form class="form-stack" onsubmit={save}>
-        {#if tab === "cloud"}
+        {#if tab === "appearance"}
+          <div class="meta-box" style="gap:12px;">
+            <div>
+              <div class="box-heading" style="margin-bottom:7px;">Color Mode</div>
+              <div class="segmented" role="group" aria-label="Color mode">
+                <button
+                  type="button"
+                  class={{ active: appearance.mode === "light" }}
+                  onclick={() => onAppearanceChange({ mode: "light" })}
+                >
+                  Light
+                </button>
+                <button
+                  type="button"
+                  class={{ active: appearance.mode === "dark" }}
+                  onclick={() => onAppearanceChange({ mode: "dark" })}
+                >
+                  Dark
+                </button>
+                <button
+                  type="button"
+                  class={{ active: appearance.mode === "system" }}
+                  onclick={() => onAppearanceChange({ mode: "system" })}
+                >
+                  System
+                </button>
+              </div>
+              <p class="rotate-tip" style="margin-top:6px;">
+                Switching Light / Dark keeps your selected theme palette unchanged.
+              </p>
+            </div>
+
+            {#if resolvedMode === "dark"}
+              <label class="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={appearance.oled}
+                  onchange={(e) =>
+                    onAppearanceChange({ oled: (e.currentTarget as HTMLInputElement).checked })}
+                />
+                <span><strong>OLED Pure Black</strong> — true <code>#000</code> background in Dark mode</span>
+              </label>
+            {/if}
+          </div>
+
+          <div class="meta-box" style="gap:10px;">
+            <div class="box-heading">Theme Palette (works in both Light & Dark)</div>
+            <div class="theme-grid" role="group" aria-label="Theme palette">
+              {#each THEME_OPTIONS as opt (opt.id)}
+                <button
+                  type="button"
+                  class={["theme-card", { active: appearance.theme === opt.id }]}
+                  onclick={() => onAppearanceChange({ theme: opt.id })}
+                >
+                  <div class="theme-swatch-preview" aria-hidden="true">
+                    <span style={`background:${resolvedMode === "dark" ? opt.darkSwatch[0] : opt.lightSwatch[0]}`}></span>
+                    <span style={`background:${resolvedMode === "dark" ? opt.darkSwatch[1] : opt.lightSwatch[1]}`}></span>
+                    <span class="theme-swatch-dot" style={`background:${resolvedMode === "dark" ? opt.darkSwatch[2] : opt.lightSwatch[2]}`}></span>
+                  </div>
+                  <span class="theme-card-name">{opt.label}</span>
+                  <span class="theme-card-desc">{opt.description}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
+
+          <div class="meta-box" style="gap:12px;">
+            <div>
+              <div class="box-heading" style="margin-bottom:7px;">Accent Override</div>
+              <div class="accent-swatches">
+                {#each ACCENT_OPTIONS as opt (opt.id)}
+                  <button
+                    type="button"
+                    class={["accent-swatch", { active: appearance.accent === opt.id }]}
+                    title={opt.label}
+                    aria-label={opt.label}
+                    style={`background:${opt.swatch}`}
+                    onclick={() => onAppearanceChange({ accent: opt.id })}
+                  ></button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="field-row">
+              <div class="field">
+                <span class="box-heading">Reading Font</span>
+                <div class="segmented" style="width:100%;">
+                  <button
+                    type="button"
+                    class={{ active: appearance.readerFont === "serif" }}
+                    onclick={() => onAppearanceChange({ readerFont: "serif" })}
+                  >
+                    Serif
+                  </button>
+                  <button
+                    type="button"
+                    class={{ active: appearance.readerFont === "sans" }}
+                    onclick={() => onAppearanceChange({ readerFont: "sans" })}
+                  >
+                    Sans
+                  </button>
+                  <button
+                    type="button"
+                    class={{ active: appearance.readerFont === "mono" }}
+                    onclick={() => onAppearanceChange({ readerFont: "mono" })}
+                  >
+                    Mono
+                  </button>
+                </div>
+              </div>
+              <div class="field">
+                <span class="box-heading">Text Size</span>
+                <div class="segmented" style="width:100%;">
+                  <button
+                    type="button"
+                    class={{ active: appearance.readerSize === "sm" }}
+                    onclick={() => onAppearanceChange({ readerSize: "sm" })}
+                  >
+                    Small
+                  </button>
+                  <button
+                    type="button"
+                    class={{ active: appearance.readerSize === "md" }}
+                    onclick={() => onAppearanceChange({ readerSize: "md" })}
+                  >
+                    Normal
+                  </button>
+                  <button
+                    type="button"
+                    class={{ active: appearance.readerSize === "lg" }}
+                    onclick={() => onAppearanceChange({ readerSize: "lg" })}
+                  >
+                    Large
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <span class="box-heading" style="display:block;margin-bottom:6px;">List Density</span>
+              <div class="segmented two" style="width:100%;">
+                <button
+                  type="button"
+                  class={{ active: appearance.density === "comfortable" }}
+                  onclick={() => onAppearanceChange({ density: "comfortable" })}
+                >
+                  Roomy
+                </button>
+                <button
+                  type="button"
+                  class={{ active: appearance.density === "compact" }}
+                  onclick={() => onAppearanceChange({ density: "compact" })}
+                >
+                  Compact
+                </button>
+              </div>
+            </div>
+          </div>
+        {:else if tab === "cloud"}
           <div class="segmented two" role="tablist" aria-label="Active cloud provider">
             <button
               type="button"
@@ -742,6 +981,23 @@
                   </button>
                 {/if}
               </div>
+              {#if downloadingUpdate}
+                <div class="dl-progress-wrap" aria-live="polite">
+                  <div class="dl-progress-track">
+                    <div
+                      class="dl-progress-fill"
+                      style={`width:${downloadPct ?? 12}%`}
+                    ></div>
+                  </div>
+                  <span class="dl-progress-label">
+                    {#if downloadTotalBytes && downloadPct !== null}
+                      {formatMb(downloadProgressBytes)} / {formatMb(downloadTotalBytes)} ({downloadPct}%)
+                    {:else}
+                      {formatMb(downloadProgressBytes)} downloaded…
+                    {/if}
+                  </span>
+                </div>
+              {/if}
               {#if downloadedPath}
                 <div class="downloaded-box">
                   <div class="downloaded-meta">
@@ -749,11 +1005,17 @@
                     <span>Saved ({formatMb(downloadedSize)}): <code class="mono">{downloadedPath}</code></span>
                   </div>
                   {#if appInfo?.platform !== "android"}
-                    <button type="button" class="btn btn-primary" onclick={launchInstaller}>
-                      Run Installer
-                    </button>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                      <button type="button" class="btn btn-primary" onclick={launchInstaller}>
+                        Run & Update
+                      </button>
+                      <button type="button" class="btn btn-secondary" onclick={revealInstaller}>
+                        Show in Folder
+                      </button>
+                    </div>
+                    <span class="rotate-tip">Clicking <strong>Run & Update</strong> launches the installer and closes Rust Notes so the update completes cleanly.</span>
                   {:else}
-                    <span class="rotate-tip">Open your Android <strong>Downloads</strong> app to install the APK.</span>
+                    <span class="rotate-tip">Tap the Android download notification or open <strong>Downloads</strong> to install.</span>
                   {/if}
                 </div>
               {/if}

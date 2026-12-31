@@ -304,21 +304,28 @@ pub fn sanitize_asset_filename(name: &str) -> Option<String> {
 }
 
 /// Downloads a GitHub release installer directly to `dest_path` (follows redirects to GitHub CDN).
-pub async fn download_release_asset(
+/// Streams to a `.part` temp file and renames atomically on success while reporting progress.
+pub async fn download_release_asset<F>(
     url: &str,
     repo: &str,
     dest_path: &std::path::Path,
     current_version: &str,
-) -> std::result::Result<u64, String> {
+    mut on_progress: F,
+) -> std::result::Result<u64, String>
+where
+    F: FnMut(u64, Option<u64>),
+{
+    use std::io::Write;
+
     if !is_allowed_github_url(url, repo) {
         return Err("Refusing to download from an unexpected URL.".into());
     }
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(180))
+        .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|e| format!("Failed to initialize downloader: {e}"))?;
 
-    let resp = client
+    let mut resp = client
         .get(url.trim())
         .header("User-Agent", format!("rust-notes/{current_version}"))
         .send()
@@ -329,21 +336,63 @@ pub async fn download_release_asset(
         return Err(format!("Download failed (HTTP {}).", resp.status().as_u16()));
     }
 
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| format!("Failed reading installer bytes: {e}"))?;
-    if bytes.is_empty() {
-        return Err("Downloaded file was empty.".into());
-    }
-
+    let total_bytes = resp.content_length();
     if let Some(parent) = dest_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Could not create download directory: {e}"))?;
     }
-    std::fs::write(dest_path, &bytes)
-        .map_err(|e| format!("Could not save installer: {e}"))?;
-    Ok(bytes.len() as u64)
+
+    let part_path = dest_path.with_extension(format!(
+        "{}.part",
+        dest_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("bin")
+    ));
+    let mut file = std::fs::File::create(&part_path)
+        .map_err(|e| format!("Could not create temp installer file: {e}"))?;
+
+    let mut downloaded: u64 = 0;
+    let mut last_emit: u64 = 0;
+    on_progress(0, total_bytes);
+
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&part_path);
+            format!("Failed reading installer bytes: {e}")
+        })?
+    {
+        file.write_all(&chunk).map_err(|e| {
+            let _ = std::fs::remove_file(&part_path);
+            format!("Could not write installer: {e}")
+        })?;
+        downloaded += chunk.len() as u64;
+        if downloaded - last_emit >= 64 * 1024 {
+            last_emit = downloaded;
+            on_progress(downloaded, total_bytes);
+        }
+    }
+
+    file.flush().map_err(|e| {
+        let _ = std::fs::remove_file(&part_path);
+        format!("Could not flush installer: {e}")
+    })?;
+    drop(file);
+
+    if downloaded == 0 {
+        let _ = std::fs::remove_file(&part_path);
+        return Err("Downloaded file was empty.".into());
+    }
+
+    if dest_path.exists() {
+        let _ = std::fs::remove_file(dest_path);
+    }
+    std::fs::rename(&part_path, dest_path)
+        .map_err(|e| format!("Could not finalize installer: {e}"))?;
+    on_progress(downloaded, total_bytes);
+    Ok(downloaded)
 }
 
 #[cfg(test)]
@@ -410,6 +459,10 @@ mod tests {
         assert_eq!(
             sanitize_asset_filename("Rust.Notes_1.3.0_x64-setup.exe").as_deref(),
             Some("Rust.Notes_1.3.0_x64-setup.exe")
+        );
+        assert_eq!(
+            sanitize_asset_filename("Rust-Notes-v1.5.0-android.apk").as_deref(),
+            Some("Rust-Notes-v1.5.0-android.apk")
         );
         assert_eq!(
             sanitize_asset_filename("app-universal-debug.apk").as_deref(),

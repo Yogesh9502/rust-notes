@@ -111,7 +111,7 @@ jobs:
       - name: Install frontend dependencies
         working-directory: apps/tauri-app
         run: npm ci
-      - name: Initialize Android project & patch soft-keyboard resize + icons
+      - name: Initialize Android project & patch soft-keyboard, icons & update bridge
         working-directory: apps/tauri-app
         shell: bash
         run: |
@@ -123,11 +123,15 @@ jobs:
           if [ -f "$BG_XML" ]; then
             sed -i 's/#FFFFFF/#894944/gi' "$BG_XML"
           fi
+          cp -v src-tauri/android-patch/*.kt src-tauri/gen/android/app/src/main/java/com/rustnotes/app/
           MANIFEST="src-tauri/gen/android/app/src/main/AndroidManifest.xml"
           if ! grep -q 'windowSoftInputMode' "$MANIFEST"; then
             sed -i 's/android:name=".MainActivity"/android:name=".MainActivity"\n            android:windowSoftInputMode="adjustResize"/' "$MANIFEST"
           fi
-          grep -n 'windowSoftInputMode' "$MANIFEST"
+          if ! grep -q 'REQUEST_INSTALL_PACKAGES' "$MANIFEST"; then
+            sed -i 's|<application|<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application|' "$MANIFEST"
+          fi
+          grep -n 'windowSoftInputMode\|REQUEST_INSTALL_PACKAGES' "$MANIFEST"
       - name: Build Android ARM64 APK (signed release if secrets set, else debug)
         working-directory: apps/tauri-app
         shell: bash
@@ -155,11 +159,23 @@ jobs:
             CARGO_PROFILE_DEV_STRIP=symbols \
             npm run tauri -- android build --apk --debug --target aarch64
           fi
+      - name: Rename APK to clean release name
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./apps/tauri-app/src-tauri/tauri.conf.json').version")"
+          mkdir -p apps/tauri-app/src-tauri/android-dist
+          SRC_APK="$(find apps/tauri-app/src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)"
+          if [ -z "$SRC_APK" ]; then
+            echo "No APK found!" >&2
+            exit 1
+          fi
+          cp -v "$SRC_APK" "apps/tauri-app/src-tauri/android-dist/Rust-Notes-v${VERSION}-android.apk"
+          ls -lh apps/tauri-app/src-tauri/android-dist/
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: rust-notes-android-apk
-          path: apps/tauri-app/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: apps/tauri-app/src-tauri/android-dist/*.apk
 
   publish-release:
     name: Publish GitHub Release

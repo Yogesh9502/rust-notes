@@ -21,7 +21,7 @@
     onSync: () => void;
     onToggleTheme: () => void;
     onToggleFocus: () => void;
-    onOpenSettings: (tab: "cloud" | "security" | "updates") => void;
+    onOpenSettings: (tab: "appearance" | "cloud" | "security" | "updates") => void;
     onLock: () => void;
   } = $props();
 
