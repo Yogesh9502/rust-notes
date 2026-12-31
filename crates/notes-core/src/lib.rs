@@ -10,6 +10,7 @@ pub mod index;
 pub mod model;
 pub mod store;
 pub mod sync;
+pub mod updater;
 pub mod vault;
 
 use std::path::Path;
@@ -27,6 +28,10 @@ pub use crate::{
     sync::{
         clone_vault_from_cloud, mirror_vault, replace_vault_from_cloud, sync_vault, CloudSync,
         RemoteObject, S3Config, S3Sync, SyncReport, WebDavConfig, WebDavSync,
+    },
+    updater::{
+        check_github_release, is_newer_version, SemVer, UpdateCheckResult, UpdateStatus,
+        DEFAULT_GITHUB_REPO,
     },
     vault::{VaultAccount, VaultMeta},
 };

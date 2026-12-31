@@ -1,15 +1,24 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AppInfo,
   AttachmentMeta,
   AttachmentPayload,
   CloudSettings,
   Note,
   NoteSummary,
   SyncReport,
+  UpdateCheckResult,
   VaultStatus,
 } from "./types";
 
 export const api = {
+  appInfo: () => invoke<AppInfo>("app_info"),
+
+  checkForUpdates: (token?: string) =>
+    invoke<UpdateCheckResult>("check_for_updates", {
+      token: token?.trim() || null,
+    }),
+
   vaultStatus: () => invoke<VaultStatus>("vault_status"),
 
   createVault: (accountLabel: string, passphrase: string, userSalt?: string) =>

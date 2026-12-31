@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to **Rust Notes** follow [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`):
+
+- **MAJOR** (`x.0.0`) — Breaking vault/encryption format changes
+- **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
+- **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
+
+## v1.0.0 — 2026-12-31
+
+First stable cross-platform release for **Windows** (`.exe` / `.msi`) and **Android** (`.apk`).
+
+### Added
+- **In-app Update Checker**: Rust-backed GitHub Releases checker (`Settings → Updates`) with strict SemVer comparison, startup check toggle, optional read-only GitHub token (for private repos), release notes preview, and direct `.exe` / `.apk` download links.
+- **Automated GitHub Releases**: Pushing any `v*` tag automatically publishes a GitHub Release with Windows and Android installers attached.
+- **Tabbed Settings Hub**: Clean `Cloud Sync` / `Security` / `Updates` tabs for both desktop and mobile.
+- **Focus / Zen Mode**: Collapse the sidebar (`Ctrl+\` or toolbar icon) for distraction-free writing on desktop.
+- **Live Checklist Progress Bar**: Displays completed vs. total tasks (`done/total`) inside the editor status bar.
+- **Quick-Start Empty State**: 3 starter cards (`Blank Note`, `Daily Journal`, `Meeting Notes`).
+- **Clear Filters Chip & 2-Line Note Snippets**: Easier scanning in the sidebar with inline pin icons and tabular numeric badges.
+
+### Included from Earlier Builds
+- **Organization & Linking**: Encrypted Folders/Notebooks, `[[Wiki Links]]` + backlinks, Starter Templates, Interactive Read-mode checklists, Print / Export PDF (`@media print`).
+- **Android Passphrase Re-sync Fix**: Safe staged `Re-sync` tab on the lock screen (pre-filled with saved cloud settings), show/hide password toggles, and mobile-safe keyboard attributes (`autocapitalize="none"`, `autocorrect="off"`).
+- **Cloud Sync & Security**: Zero-knowledge Argon2id + AES-256-GCM encryption with optional secret salt/pepper, Koofr WebDAV (10 GB free), Backblaze B2 S3v4 (10 GB free), dual-cloud mirroring, encrypted attachments (5 MB max), passphrase/salt rotation, and ETag delta sync skip.

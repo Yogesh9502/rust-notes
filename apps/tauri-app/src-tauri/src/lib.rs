@@ -2,9 +2,9 @@ use std::{fs, path::PathBuf};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use notes_core::{
-    clone_vault_from_cloud, mirror_vault, replace_vault_from_cloud, sync_vault, AttachmentMeta,
-    CloudSync, Note, NoteSummary, S3Config, S3Sync, SyncReport, VaultAccount, VaultSession,
-    WebDavConfig, WebDavSync,
+    check_github_release, clone_vault_from_cloud, mirror_vault, replace_vault_from_cloud,
+    sync_vault, AttachmentMeta, CloudSync, Note, NoteSummary, S3Config, S3Sync, SyncReport,
+    UpdateCheckResult, VaultAccount, VaultSession, WebDavConfig, WebDavSync, DEFAULT_GITHUB_REPO,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -13,6 +13,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const CLOUD_SETTINGS_FILE: &str = "cloud_settings.json";
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Shared application state managed by Tauri.
 ///
@@ -22,6 +23,13 @@ pub struct AppState {
     session: Mutex<Option<VaultSession>>,
     vault_dir: PathBuf,
     settings_path: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AppInfoDto {
+    pub version: String,
+    pub platform: String,
+    pub repo: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,6 +90,10 @@ pub struct CloudSettings {
     pub auto_sync_on_unlock: bool,
     #[serde(default)]
     pub auto_sync_on_save: bool,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub github_update_token: String,
     #[serde(default)]
     pub koofr: KoofrSettings,
     #[serde(default)]
@@ -92,12 +104,18 @@ fn default_provider() -> String {
     "koofr".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for CloudSettings {
     fn default() -> Self {
         Self {
             active_provider: default_provider(),
             auto_sync_on_unlock: false,
             auto_sync_on_save: false,
+            auto_check_updates: true,
+            github_update_token: String::new(),
             koofr: KoofrSettings::default(),
             b2: B2Settings::default(),
         }
@@ -225,6 +243,53 @@ fn build_status(vault_dir: &PathBuf, unlocked: bool) -> VaultStatusDto {
             key_version: 0,
         },
     }
+}
+
+fn current_platform() -> &'static str {
+    if cfg!(target_os = "android") {
+        "android"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        "linux"
+    }
+}
+
+#[tauri::command]
+async fn app_info() -> Result<AppInfoDto, String> {
+    Ok(AppInfoDto {
+        version: APP_VERSION.to_string(),
+        platform: current_platform().to_string(),
+        repo: DEFAULT_GITHUB_REPO.to_string(),
+    })
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    state: State<'_, AppState>,
+    token: Option<String>,
+) -> Result<UpdateCheckResult, String> {
+    let saved_token = load_settings(&state.settings_path)
+        .map(|s| s.github_update_token)
+        .unwrap_or_default();
+    let effective_token = clean_opt(token).or_else(|| {
+        let trimmed = saved_token.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    });
+    let tok_zero = effective_token.map(Zeroizing::new);
+    Ok(check_github_release(
+        DEFAULT_GITHUB_REPO,
+        APP_VERSION,
+        tok_zero.as_deref().map(String::as_str),
+        current_platform(),
+    )
+    .await)
 }
 
 #[tauri::command]
@@ -581,6 +646,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            app_info,
+            check_for_updates,
             vault_status,
             create_vault,
             unlock_vault,

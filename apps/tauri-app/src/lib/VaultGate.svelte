@@ -14,6 +14,7 @@
   let {
     status,
     theme,
+    appVersion = "",
     initialMode,
     initialNotice = "",
     onToggleTheme,
@@ -21,6 +22,7 @@
   }: {
     status: VaultStatus;
     theme: "light" | "dark";
+    appVersion?: string;
     initialMode?: Mode;
     initialNotice?: string;
     onToggleTheme: () => void;
@@ -128,7 +130,12 @@
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">RN</div>
         <div>
-          <h1 class="brand-title">Rust Notes</h1>
+          <div style="display:flex;align-items:center;gap:7px;">
+            <h1 class="brand-title">Rust Notes</h1>
+            {#if appVersion}
+              <span class="version-pill">v{appVersion}</span>
+            {/if}
+          </div>
           <p class="brand-sub">Zero-knowledge encrypted vault</p>
         </div>
       </div>

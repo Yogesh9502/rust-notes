@@ -6,10 +6,18 @@
   import Icon from "./lib/Icon.svelte";
   import { NOTE_TEMPLATES, type NoteTemplate } from "./lib/templates";
   import VaultGate from "./lib/VaultGate.svelte";
-  import type { AttachmentMeta, Note, NoteSummary, VaultStatus } from "./lib/types";
+  import type {
+    AppInfo,
+    AttachmentMeta,
+    Note,
+    NoteSummary,
+    UpdateCheckResult,
+    VaultStatus,
+  } from "./lib/types";
 
   type EditorMode = "edit" | "split" | "preview";
   type SidebarTab = "notes" | "trash";
+  type SettingsTab = "cloud" | "security" | "updates";
 
   const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
   const UNFILED_FOLDER = "__unfiled__";
@@ -26,10 +34,14 @@
       : 0,
   );
 
+  let appInfo = $state<AppInfo | null>(null);
+  let updateResult = $state<UpdateCheckResult | null>(null);
+  let updateBannerDismissed = $state(false);
   let status = $state<VaultStatus | null>(null);
   let gateInitialMode = $state<"unlock" | "create" | "cloud" | undefined>(undefined);
   let gateInitialNotice = $state("");
   let keyMismatchBanner = $state("");
+  let focusMode = $state(false);
 
   let notes = $state<NoteSummary[]>([]);
   let trash = $state<NoteSummary[]>([]);
@@ -61,6 +73,7 @@
   let saveLabel = $state("Encrypted locally");
   let confirmDelete = $state(false);
   let showCloudModal = $state(false);
+  let settingsInitialTab = $state<SettingsTab>("cloud");
   let activeProvider = $state<"koofr" | "b2">("koofr");
   let autoSyncOnUnlock = $state(false);
   let autoSyncOnSave = $state(false);
@@ -111,6 +124,9 @@
           e.preventDefault();
           handlePrint();
         }
+      } else if (e.key === "\\") {
+        e.preventDefault();
+        focusMode = !focusMode;
       }
     }
     window.addEventListener("keydown", onKeydown);
@@ -221,12 +237,30 @@
   }
 
   async function init() {
-    const s = await api.vaultStatus();
+    const [s, info] = await Promise.all([api.vaultStatus(), api.appInfo()]);
     status = s;
+    appInfo = info;
     if (s.unlocked) {
       await loadCloudPrefs();
       await refreshNotes();
     }
+    void maybeCheckUpdatesOnStartup();
+  }
+
+  async function maybeCheckUpdatesOnStartup() {
+    try {
+      const cfg = await api.getCloudSettings();
+      if (!cfg.auto_check_updates) return;
+      const res = await api.checkForUpdates(cfg.github_update_token);
+      updateResult = res;
+    } catch {
+      // Never interrupt startup when offline or repo is private.
+    }
+  }
+
+  function openSettings(tab: SettingsTab = "cloud") {
+    settingsInitialTab = tab;
+    showCloudModal = true;
   }
 
   async function loadCloudPrefs() {
@@ -474,6 +508,25 @@
   let readTimeLabel = $derived(
     wordCount === 0 ? "0 min read" : `${Math.max(1, Math.ceil(wordCount / 200))} min read`,
   );
+
+  let taskProgress = $derived.by(() => {
+    let total = 0;
+    let done = 0;
+    let inFence = false;
+    for (const line of draftBody.split("\n")) {
+      if (/^\s*```/.test(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const m = line.match(/^\s*[-*+]\s+\[([ xX])\]\s?/);
+      if (m) {
+        total++;
+        if (m[1] !== " ") done++;
+      }
+    }
+    return total > 0 ? { total, done, pct: Math.round((done / total) * 100) } : null;
+  });
 
   function onSearchInput() {
     clearTimeout(searchTimer);
@@ -860,18 +913,24 @@
   <VaultGate
     {status}
     {theme}
+    appVersion={appInfo?.version ?? ""}
     initialMode={gateInitialMode}
     initialNotice={gateInitialNotice}
     onToggleTheme={toggleTheme}
     onUnlocked={handleUnlocked}
   />
 {:else}
-  <main class={["workspace", { "mobile-editing": mobileEditing }]}>
+  <main class={["workspace", { "mobile-editing": mobileEditing, "focus-mode": focusMode }]}>
     <aside class="sidebar" aria-label="Notes sidebar">
       <div class="sidebar-top">
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">RN</div>
-          <h1 class="brand-title" style="font-size:15.5px;">Rust Notes</h1>
+          <div class="brand-text">
+            <h1 class="brand-title" style="font-size:15.5px;">Rust Notes</h1>
+            {#if appInfo}
+              <span class="version-pill">v{appInfo.version}</span>
+            {/if}
+          </div>
         </div>
         <div class="toolbar-group">
           <button
@@ -944,14 +1003,14 @@
             class={{ active: sidebarTab === "notes" }}
             onclick={() => (sidebarTab = "notes")}
           >
-            Notes ({notes.length})
+            Notes <span class="tab-num">({notes.length})</span>
           </button>
           <button
             type="button"
             class={{ active: sidebarTab === "trash" }}
             onclick={() => (sidebarTab = "trash")}
           >
-            Trash{trash.length > 0 ? ` (${trash.length})` : ""}
+            Trash{#if trash.length > 0} <span class="tab-num">({trash.length})</span>{/if}
           </button>
         </div>
 
@@ -978,7 +1037,7 @@
                 onclick={() => (activeFolder = null)}
               >
                 <Icon name="folder" size={11} />
-                All Folders
+                All
               </button>
               {#each allFolders as folder}
                 <button
@@ -1021,6 +1080,18 @@
                   #{tag}
                 </button>
               {/each}
+              {#if activeFolder || activeTag}
+                <button
+                  type="button"
+                  class="clear-filter-chip"
+                  onclick={() => {
+                    activeFolder = null;
+                    activeTag = null;
+                  }}
+                >
+                  Clear
+                </button>
+              {/if}
             </div>
           {/if}
         {/if}
@@ -1040,7 +1111,7 @@
             {#if pinnedNotes.length > 0}
               <div class="list-section-label">
                 <Icon name="pin" size={11} filled={true} />
-                Pinned
+                Pinned ({pinnedNotes.length})
               </div>
               {#each pinnedNotes as n (n.id)}
                 <button
@@ -1048,13 +1119,18 @@
                   class={["note-item", { active: activeNote?.id === n.id }]}
                   onclick={() => openNote(n.id)}
                 >
-                  <span class="note-item-title">{n.title || "Untitled note"}</span>
+                  <span class="note-item-title">
+                    <span class="pin-glyph" aria-hidden="true">
+                      <Icon name="pin" size={11} filled={true} />
+                    </span>
+                    <span class="note-title-text">{n.title || "Untitled note"}</span>
+                  </span>
                   {#if n.snippet}
                     <span class="note-item-snippet">{n.snippet}</span>
                   {/if}
                   <span class="note-item-meta">
                     <span class="note-item-meta-left">
-                      <span>{formatRelative(n.updated_at)}</span>
+                      <span class="tab-num">{formatRelative(n.updated_at)}</span>
                       {#if n.folder}
                         <span class="note-folder-badge">
                           <Icon name="folder" size={10} />
@@ -1072,7 +1148,7 @@
 
             {#if regularNotes.length > 0}
               {#if pinnedNotes.length > 0}
-                <div class="list-section-label">All Notes</div>
+                <div class="list-section-label">All Notes ({regularNotes.length})</div>
               {/if}
               {#each regularNotes as n (n.id)}
                 <button
@@ -1080,13 +1156,15 @@
                   class={["note-item", { active: activeNote?.id === n.id }]}
                   onclick={() => openNote(n.id)}
                 >
-                  <span class="note-item-title">{n.title || "Untitled note"}</span>
+                  <span class="note-item-title">
+                    <span class="note-title-text">{n.title || "Untitled note"}</span>
+                  </span>
                   {#if n.snippet}
                     <span class="note-item-snippet">{n.snippet}</span>
                   {/if}
                   <span class="note-item-meta">
                     <span class="note-item-meta-left">
-                      <span>{formatRelative(n.updated_at)}</span>
+                      <span class="tab-num">{formatRelative(n.updated_at)}</span>
                       {#if n.folder}
                         <span class="note-folder-badge">
                           <Icon name="folder" size={10} />
@@ -1109,7 +1187,7 @@
             <div class="trash-item">
               <div class="trash-item-info">
                 <span class="note-item-title">{t.title || "Untitled note"}</span>
-                <span class="note-item-meta">{formatRelative(t.updated_at)}</span>
+                <span class="note-item-meta tab-num">{formatRelative(t.updated_at)}</span>
               </div>
               <button type="button" class="btn btn-secondary" onclick={() => handleRestore(t.id)}>
                 <Icon name="restore" size={14} />
@@ -1121,6 +1199,17 @@
       </div>
 
       <div class="sidebar-footer">
+        {#if updateResult?.status === "update_available"}
+          <button
+            type="button"
+            class="update-sidebar-pill"
+            onclick={() => openSettings("updates")}
+          >
+            <Icon name="arrow-up-circle" size={14} />
+            <span>Update v{updateResult.latest_version} available</span>
+          </button>
+        {/if}
+
         <div class="sync-bar">
           <button
             id="sync-now-btn"
@@ -1135,12 +1224,15 @@
           <button
             id="cloud-settings-btn"
             type="button"
-            class="btn btn-secondary"
-            title="Cloud sync & vault settings"
-            aria-label="Cloud settings"
-            onclick={() => (showCloudModal = true)}
+            class="btn btn-secondary settings-icon-btn"
+            title="Cloud sync, security & updates"
+            aria-label="Settings"
+            onclick={() => openSettings("cloud")}
           >
-            <Icon name="cloud" size={15} />
+            <Icon name="settings" size={15} />
+            {#if updateResult?.status === "update_available"}
+              <span class="btn-update-dot" aria-hidden="true"></span>
+            {/if}
           </button>
         </div>
 
@@ -1157,6 +1249,37 @@
     </aside>
 
     <section class="editor-pane" aria-label="Note editor">
+      {#if updateResult?.status === "update_available" && !updateBannerDismissed}
+        <div class="update-banner" role="status">
+          <div class="update-banner-left">
+            <Icon name="arrow-up-circle" size={16} />
+            <span>
+              <strong>Rust Notes v{updateResult.latest_version}</strong> is available
+              {#if appInfo}
+                <span class="update-banner-sub">(you're on v{appInfo.version})</span>
+              {/if}
+            </span>
+          </div>
+          <div class="toolbar-group">
+            <button
+              type="button"
+              class="btn btn-primary"
+              onclick={() => openSettings("updates")}
+            >
+              View Update
+            </button>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="Dismiss update banner"
+              onclick={() => (updateBannerDismissed = true)}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        </div>
+      {/if}
+
       {#if keyMismatchBanner}
         <div class="sync-warning-banner" role="alert">
           <span>{keyMismatchBanner}</span>
@@ -1181,32 +1304,43 @@
           </div>
           <h2>Select or create a note</h2>
           <p>
-            Organize with folders, link ideas with <code>[[Wiki Links]]</code>, attach encrypted files, and sync zero-knowledge across Windows and Android.
+            Encrypted locally with Argon2id + AES-256-GCM before syncing to your Koofr or Backblaze B2 cloud.
           </p>
-          <div class="empty-actions">
-            <button type="button" class="btn btn-primary" onclick={() => createNewNote()}>
-              <Icon name="plus" size={15} />
-              New Note
-            </button>
-            <button
-              type="button"
-              class="btn btn-secondary"
-              onclick={() => createNewNote(NOTE_TEMPLATES[1])}
-            >
-              <Icon name="sparkles" size={14} />
-              Daily Journal
-            </button>
+          <div class="quick-start-grid">
+            {#each NOTE_TEMPLATES.slice(0, 3) as tpl (tpl.id)}
+              <button
+                type="button"
+                class="quick-start-card"
+                onclick={() => createNewNote(tpl)}
+              >
+                <span class="quick-start-icon">
+                  <Icon name={tpl.id === "blank" ? "plus" : "sparkles"} size={15} />
+                </span>
+                <span class="quick-start-label">{tpl.label}</span>
+                <span class="quick-start-desc">{tpl.description}</span>
+              </button>
+            {/each}
           </div>
           <div class="shortcut-hints">
             <span><kbd>Ctrl</kbd>+<kbd>N</kbd> New</span>
             <span><kbd>Ctrl</kbd>+<kbd>K</kbd> Search</span>
             <span><kbd>Ctrl</kbd>+<kbd>S</kbd> Save</span>
             <span><kbd>Ctrl</kbd>+<kbd>P</kbd> Print</span>
+            <span><kbd>Ctrl</kbd>+<kbd>\</kbd> Focus</span>
           </div>
         </div>
       {:else}
         <div class="editor-toolbar">
           <div class="toolbar-group">
+            <button
+              type="button"
+              class={["icon-btn focus-toggle-btn", { active: focusMode }]}
+              title={focusMode ? "Show sidebar (Ctrl+\\)" : "Focus mode (Ctrl+\\)"}
+              aria-label={focusMode ? "Show sidebar" : "Toggle focus mode"}
+              onclick={() => (focusMode = !focusMode)}
+            >
+              <Icon name="panel-left" size={16} />
+            </button>
             <button
               type="button"
               class="btn btn-ghost mobile-back"
@@ -1442,7 +1576,18 @@
         {/if}
 
         <footer class="editor-statusbar">
-          <span>{wordCount} {wordCount === 1 ? "word" : "words"} · {draftBody.length} chars · {readTimeLabel}</span>
+          <div class="statusbar-left">
+            <span class="tab-num">{wordCount} {wordCount === 1 ? "word" : "words"} · {draftBody.length} chars · {readTimeLabel}</span>
+            {#if taskProgress}
+              <span class="task-progress-pill" title={`${taskProgress.done} of ${taskProgress.total} tasks completed`}>
+                <Icon name="check-square" size={11} />
+                <span class="tab-num">{taskProgress.done}/{taskProgress.total}</span>
+                <span class="task-progress-track" aria-hidden="true">
+                  <span class="task-progress-fill" style={`width:${taskProgress.pct}%`}></span>
+                </span>
+              </span>
+            {/if}
+          </div>
           <span class="statusbar-right">
             <span class={["save-dot", { saving: isSaving }]}></span>
             <span>{saveLabel}</span>
@@ -1458,18 +1603,27 @@
       hasUserSalt={status.has_user_salt}
       keyVersion={status.key_version}
       {autoLockMinutes}
+      {appInfo}
+      {updateResult}
+      initialTab={settingsInitialTab}
       onClose={() => (showCloudModal = false)}
       onToast={showToast}
       onMirrored={() => void refreshNotes()}
       onRotated={(next) => {
         status = next;
       }}
+      onUpdateResult={(res) => {
+        updateResult = res;
+        if (res.status === "update_available") {
+          updateBannerDismissed = false;
+        }
+      }}
       onSaved={(saved, mins) => {
         activeProvider = saved.active_provider;
         autoSyncOnUnlock = saved.auto_sync_on_unlock;
         autoSyncOnSave = saved.auto_sync_on_save;
         autoLockMinutes = mins;
-        showToast(`Saved ${saved.active_provider === "koofr" ? "Koofr" : "Backblaze B2"} settings.`);
+        showToast("Settings saved.");
       }}
     />
   {/if}

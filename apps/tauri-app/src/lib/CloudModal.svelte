@@ -2,35 +2,55 @@
   import { api } from "./api";
   import Icon from "./Icon.svelte";
   import PasswordInput from "./PasswordInput.svelte";
-  import { defaultCloudSettings, type CloudSettings, type VaultStatus } from "./types";
+  import {
+    defaultCloudSettings,
+    type AppInfo,
+    type CloudSettings,
+    type UpdateCheckResult,
+    type VaultStatus,
+  } from "./types";
+
+  type SettingsTab = "cloud" | "security" | "updates";
 
   let {
     cloudPrefix,
     hasUserSalt,
     keyVersion,
     autoLockMinutes,
+    appInfo,
+    updateResult,
+    initialTab = "cloud",
     onClose,
     onSaved,
     onRotated,
     onMirrored,
+    onUpdateResult,
     onToast,
   }: {
     cloudPrefix: string | null;
     hasUserSalt: boolean;
     keyVersion: number;
     autoLockMinutes: number;
+    appInfo: AppInfo | null;
+    updateResult: UpdateCheckResult | null;
+    initialTab?: SettingsTab;
     onClose: () => void;
     onSaved: (settings: CloudSettings, autoLockMins: number) => void;
     onRotated: (nextStatus: VaultStatus) => void;
     onMirrored: () => void;
+    onUpdateResult: (res: UpdateCheckResult) => void;
     onToast: (message: string, isError?: boolean) => void;
   } = $props();
+
+  let tab = $state<SettingsTab>("cloud");
+  let tabInitialized = $state(false);
 
   let settings = $state<CloudSettings>(defaultCloudSettings());
   let localAutoLock = $state(0);
   let loading = $state(true);
   let saving = $state(false);
   let mirroring = $state(false);
+  let checkingUpdate = $state(false);
   let error = $state("");
   let copied = $state(false);
 
@@ -41,6 +61,13 @@
   let curSalt = $state("");
   let newPass = $state("");
   let newSalt = $state("");
+
+  $effect(() => {
+    if (!tabInitialized) {
+      tab = initialTab;
+      tabInitialized = true;
+    }
+  });
 
   $effect(() => {
     localAutoLock = autoLockMinutes;
@@ -122,6 +149,25 @@
     }
   }
 
+  async function runUpdateCheck() {
+    checkingUpdate = true;
+    error = "";
+    try {
+      await api.saveCloudSettings(settings);
+      const res = await api.checkForUpdates(settings.github_update_token);
+      onUpdateResult(res);
+      if (res.status === "update_available") {
+        onToast(`Update available: v${res.latest_version}`);
+      } else if (res.status === "up_to_date") {
+        onToast(`You're up to date (v${res.current_version}).`);
+      }
+    } catch (err) {
+      error = String(err);
+    } finally {
+      checkingUpdate = false;
+    }
+  }
+
   async function exportAllBackup() {
     error = "";
     try {
@@ -147,6 +193,13 @@
     onToast("Cloud folder prefix copied.");
     setTimeout(() => (copied = false), 1500);
   }
+
+  function platformLabel(p?: string): string {
+    if (p === "android") return "Android (.apk)";
+    if (p === "windows") return "Windows (.exe / .msi)";
+    if (p === "macos") return "macOS";
+    return "Linux";
+  }
 </script>
 
 <div
@@ -154,233 +207,375 @@
   role="presentation"
   onclick={(e) => e.target === e.currentTarget && onClose()}
 >
-  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title">
+  <div class="modal-card settings-modal" role="dialog" aria-modal="true" aria-labelledby="cloud-modal-title">
     <div class="modal-header">
-      <h2 id="cloud-modal-title">Cloud & Vault Settings</h2>
+      <div class="modal-title-group">
+        <h2 id="cloud-modal-title">Settings</h2>
+        {#if appInfo}
+          <span class="version-pill">v{appInfo.version}</span>
+        {/if}
+      </div>
       <button type="button" class="icon-btn" aria-label="Close" onclick={onClose}>
         <Icon name="x" size={16} />
       </button>
     </div>
 
-    {#if cloudPrefix}
-      <div class="meta-box">
-        <span>Isolated encrypted folder prefix (key v{keyVersion}):</span>
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;">
-          <span class="mono" style="color:var(--ink-primary);">{cloudPrefix}</span>
-          <button type="button" class="btn btn-ghost" onclick={copyPrefix}>
-            <Icon name={copied ? "check" : "copy"} size={14} />
-            {copied ? "Copied" : "Copy"}
-          </button>
-        </div>
-      </div>
-    {/if}
+    <div class="segmented" role="tablist" aria-label="Settings section">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === "cloud"}
+        class={{ active: tab === "cloud" }}
+        onclick={() => {
+          tab = "cloud";
+          error = "";
+        }}
+      >
+        Cloud Sync
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === "security"}
+        class={{ active: tab === "security" }}
+        onclick={() => {
+          tab = "security";
+          error = "";
+        }}
+      >
+        Security
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={tab === "updates"}
+        class={{ active: tab === "updates" }}
+        onclick={() => {
+          tab = "updates";
+          error = "";
+        }}
+      >
+        Updates
+        {#if updateResult?.status === "update_available"}
+          <span class="tab-dot" aria-hidden="true"></span>
+        {/if}
+      </button>
+    </div>
 
     {#if error}
       <div class="alert alert-error">{error}</div>
     {/if}
 
     {#if loading}
-      <p style="font-size:13px;color:var(--ink-muted);">Loading settings…</p>
+      <p style="font-size:13px;color:var(--ink-muted);margin:8px 0;">Loading settings…</p>
     {:else}
       <form class="form-stack" onsubmit={save}>
-        <div class="segmented two" role="tablist" aria-label="Active cloud provider">
-          <button
-            type="button"
-            class={{ active: settings.active_provider === "koofr" }}
-            onclick={() => (settings.active_provider = "koofr")}
-          >
-            Koofr (10 GB Free)
-          </button>
-          <button
-            type="button"
-            class={{ active: settings.active_provider === "b2" }}
-            onclick={() => (settings.active_provider = "b2")}
-          >
-            Backblaze B2 (10 GB)
-          </button>
-        </div>
-
-        {#if settings.active_provider === "koofr"}
-          <div class="field">
-            <label for="cfg-koofr-url">WebDAV URL</label>
-            <input
-              id="cfg-koofr-url"
-              class="input"
-              autocapitalize="none"
-              autocorrect="off"
-              spellcheck="false"
-              bind:value={settings.koofr.base_url}
-            />
-          </div>
-          <div class="field">
-            <label for="cfg-koofr-email">Koofr account email</label>
-            <input
-              id="cfg-koofr-email"
-              class="input"
-              type="email"
-              autocapitalize="none"
-              autocorrect="off"
-              spellcheck="false"
-              placeholder="you@example.com"
-              bind:value={settings.koofr.email}
-            />
-          </div>
-          <div class="field">
-            <label for="cfg-koofr-pw">WebDAV App Password (not your login password)</label>
-            <PasswordInput
-              id="cfg-koofr-pw"
-              placeholder="Koofr → Preferences → Password → App passwords"
-              bind:value={settings.koofr.app_password}
-            />
-          </div>
-        {:else}
-          <div class="field-row">
-            <div class="field">
-              <label for="cfg-b2-bucket">Private bucket name</label>
-              <input
-                id="cfg-b2-bucket"
-                class="input"
-                autocapitalize="none"
-                autocorrect="off"
-                spellcheck="false"
-                bind:value={settings.b2.bucket}
-              />
-            </div>
-            <div class="field">
-              <label for="cfg-b2-region">Region</label>
-              <input
-                id="cfg-b2-region"
-                class="input"
-                autocapitalize="none"
-                autocorrect="off"
-                spellcheck="false"
-                placeholder="us-west-004"
-                bind:value={settings.b2.region}
-              />
-            </div>
-          </div>
-          <div class="field">
-            <label for="cfg-b2-endpoint">S3 Endpoint URL</label>
-            <input
-              id="cfg-b2-endpoint"
-              class="input"
-              autocapitalize="none"
-              autocorrect="off"
-              spellcheck="false"
-              placeholder="https://s3.us-west-004.backblazeb2.com"
-              bind:value={settings.b2.endpoint}
-            />
-          </div>
-          <div class="field-row">
-            <div class="field">
-              <label for="cfg-b2-keyid">Application Key ID</label>
-              <input
-                id="cfg-b2-keyid"
-                class="input"
-                autocapitalize="none"
-                autocorrect="off"
-                spellcheck="false"
-                bind:value={settings.b2.key_id}
-              />
-            </div>
-            <div class="field">
-              <label for="cfg-b2-secret">Application Key</label>
-              <PasswordInput
-                id="cfg-b2-secret"
-                bind:value={settings.b2.application_key}
-              />
-            </div>
-          </div>
-        {/if}
-
-        <div class="meta-box" style="gap:9px;">
-          <strong style="font-size:11px;text-transform:uppercase;letter-spacing:0.06em;">Sync & Security</strong>
-          <label class="checkbox-row">
-            <input type="checkbox" bind:checked={settings.auto_sync_on_unlock} />
-            <span>Sync automatically when unlocking vault</span>
-          </label>
-          <label class="checkbox-row">
-            <input type="checkbox" bind:checked={settings.auto_sync_on_save} />
-            <span>Auto-sync 4s after saving edits</span>
-          </label>
-          <div class="setting-row">
-            <label for="cfg-autolock">Auto-lock when idle</label>
-            <select id="cfg-autolock" class="select" bind:value={localAutoLock}>
-              <option value={0}>Off</option>
-              <option value={5}>5 min</option>
-              <option value={15}>15 min</option>
-              <option value={30}>30 min</option>
-            </select>
-          </div>
-
-          <hr class="section-divider" />
-
-          <button type="button" class="btn btn-secondary" disabled={mirroring} onclick={runMirror}>
-            <Icon name="sync" size={14} className={mirroring ? "spin" : ""} />
-            {mirroring ? "Mirroring both clouds…" : "Mirror to Both Clouds (Koofr + B2)"}
-          </button>
-
-          <hr class="section-divider" />
-
-          <button
-            type="button"
-            class="collapse-btn"
-            onclick={() => (showRotate = !showRotate)}
-          >
-            <Icon name="key" size={14} />
-            <span>{showRotate ? "Hide passphrase rotation" : "Change passphrase or secret salt"}</span>
-          </button>
-
-          {#if showRotate}
-            <div class="form-stack" style="margin-top:4px;gap:9px;">
-              <div class="field-row">
-                <div class="field">
-                  <label for="rot-cur-pass">Current passphrase</label>
-                  <PasswordInput id="rot-cur-pass" autocomplete="current-password" bind:value={curPass} />
-                </div>
-                {#if hasUserSalt}
-                  <div class="field">
-                    <label for="rot-cur-salt">Current salt</label>
-                    <PasswordInput id="rot-cur-salt" bind:value={curSalt} />
-                  </div>
-                {/if}
-              </div>
-              <div class="field-row">
-                <div class="field">
-                  <label for="rot-new-pass">New passphrase (8+ chars)</label>
-                  <PasswordInput id="rot-new-pass" autocomplete="new-password" bind:value={newPass} />
-                </div>
-                <div class="field">
-                  <label for="rot-new-salt">New secret salt (opt.)</label>
-                  <PasswordInput id="rot-new-salt" placeholder="Optional" bind:value={newSalt} />
-                </div>
-              </div>
-              <p class="rotate-tip">
-                After rotating, tap <strong>Sync</strong> here. On Android (or another PC), open the <strong>Re-sync</strong> tab on the lock screen to pull the new key safely.
-              </p>
-              <button type="button" class="btn btn-secondary" disabled={rotating} onclick={runRotation}>
-                {rotating ? "Re-encrypting vault…" : "Rotate Key & Re-Encrypt Vault"}
-              </button>
-            </div>
-          {/if}
-        </div>
-
-        <div class="alert alert-info">
-          <Icon name="shield" size={16} />
-          <span>Notes & attachments are encrypted locally with <strong>Argon2id + AES-256-GCM</strong>. Credentials stay only on this device.</span>
-        </div>
-
-        <div class="modal-actions">
-          <button type="button" class="btn btn-ghost" onclick={exportAllBackup}>
-            <Icon name="download" size={14} />
-            Export All .md
-          </button>
-          <div style="display:flex;gap:8px;">
-            <button type="button" class="btn btn-secondary" onclick={onClose}>Cancel</button>
-            <button type="submit" class="btn btn-primary" disabled={saving}>
-              {saving ? "Saving…" : "Save Settings"}
+        {#if tab === "cloud"}
+          <div class="segmented two" role="tablist" aria-label="Active cloud provider">
+            <button
+              type="button"
+              class={{ active: settings.active_provider === "koofr" }}
+              onclick={() => (settings.active_provider = "koofr")}
+            >
+              Koofr (10 GB Free)
+            </button>
+            <button
+              type="button"
+              class={{ active: settings.active_provider === "b2" }}
+              onclick={() => (settings.active_provider = "b2")}
+            >
+              Backblaze B2 (10 GB)
             </button>
           </div>
+
+          {#if settings.active_provider === "koofr"}
+            <div class="field">
+              <label for="cfg-koofr-url">WebDAV URL</label>
+              <input
+                id="cfg-koofr-url"
+                class="input"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                bind:value={settings.koofr.base_url}
+              />
+            </div>
+            <div class="field">
+              <label for="cfg-koofr-email">Koofr account email</label>
+              <input
+                id="cfg-koofr-email"
+                class="input"
+                type="email"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="you@example.com"
+                bind:value={settings.koofr.email}
+              />
+            </div>
+            <div class="field">
+              <label for="cfg-koofr-pw">WebDAV App Password (not your login password)</label>
+              <PasswordInput
+                id="cfg-koofr-pw"
+                placeholder="Koofr → Preferences → Password → App passwords"
+                bind:value={settings.koofr.app_password}
+              />
+            </div>
+          {:else}
+            <div class="field-row">
+              <div class="field">
+                <label for="cfg-b2-bucket">Private bucket name</label>
+                <input
+                  id="cfg-b2-bucket"
+                  class="input"
+                  autocapitalize="none"
+                  autocorrect="off"
+                  spellcheck="false"
+                  bind:value={settings.b2.bucket}
+                />
+              </div>
+              <div class="field">
+                <label for="cfg-b2-region">Region</label>
+                <input
+                  id="cfg-b2-region"
+                  class="input"
+                  autocapitalize="none"
+                  autocorrect="off"
+                  spellcheck="false"
+                  placeholder="us-west-004"
+                  bind:value={settings.b2.region}
+                />
+              </div>
+            </div>
+            <div class="field">
+              <label for="cfg-b2-endpoint">S3 Endpoint URL</label>
+              <input
+                id="cfg-b2-endpoint"
+                class="input"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="https://s3.us-west-004.backblazeb2.com"
+                bind:value={settings.b2.endpoint}
+              />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="cfg-b2-keyid">Application Key ID</label>
+                <input
+                  id="cfg-b2-keyid"
+                  class="input"
+                  autocapitalize="none"
+                  autocorrect="off"
+                  spellcheck="false"
+                  bind:value={settings.b2.key_id}
+                />
+              </div>
+              <div class="field">
+                <label for="cfg-b2-secret">Application Key</label>
+                <PasswordInput
+                  id="cfg-b2-secret"
+                  bind:value={settings.b2.application_key}
+                />
+              </div>
+            </div>
+          {/if}
+
+          <div class="meta-box" style="gap:9px;">
+            <strong class="box-heading">Automation</strong>
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={settings.auto_sync_on_unlock} />
+              <span>Sync automatically when unlocking vault</span>
+            </label>
+            <label class="checkbox-row">
+              <input type="checkbox" bind:checked={settings.auto_sync_on_save} />
+              <span>Auto-sync 4s after saving edits</span>
+            </label>
+            <hr class="section-divider" />
+            <button type="button" class="btn btn-secondary" disabled={mirroring} onclick={runMirror}>
+              <Icon name="sync" size={14} className={mirroring ? "spin" : ""} />
+              {mirroring ? "Mirroring both clouds…" : "Mirror to Both Clouds (Koofr + B2)"}
+            </button>
+          </div>
+        {:else if tab === "security"}
+          {#if cloudPrefix}
+            <div class="meta-box">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                <strong class="box-heading">Encrypted Cloud Prefix</strong>
+                <span class="vault-pill">key v{keyVersion}</span>
+              </div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;">
+                <span class="mono" style="color:var(--ink-primary);">{cloudPrefix}</span>
+                <button type="button" class="btn btn-ghost" onclick={copyPrefix}>
+                  <Icon name={copied ? "check" : "copy"} size={14} />
+                  {copied ? "Copied" : "Copy"}
+                </button>
+              </div>
+            </div>
+          {/if}
+
+          <div class="meta-box" style="gap:10px;">
+            <div class="setting-row">
+              <label for="cfg-autolock">Auto-lock when idle</label>
+              <select id="cfg-autolock" class="select" bind:value={localAutoLock}>
+                <option value={0}>Off</option>
+                <option value={5}>5 min</option>
+                <option value={15}>15 min</option>
+                <option value={30}>30 min</option>
+              </select>
+            </div>
+
+            <hr class="section-divider" />
+
+            <button
+              type="button"
+              class="collapse-btn"
+              onclick={() => (showRotate = !showRotate)}
+            >
+              <Icon name="key" size={14} />
+              <span>{showRotate ? "Hide passphrase rotation" : "Change passphrase or secret salt"}</span>
+            </button>
+
+            {#if showRotate}
+              <div class="form-stack" style="margin-top:4px;gap:9px;">
+                <div class="field-row">
+                  <div class="field">
+                    <label for="rot-cur-pass">Current passphrase</label>
+                    <PasswordInput id="rot-cur-pass" autocomplete="current-password" bind:value={curPass} />
+                  </div>
+                  {#if hasUserSalt}
+                    <div class="field">
+                      <label for="rot-cur-salt">Current salt</label>
+                      <PasswordInput id="rot-cur-salt" bind:value={curSalt} />
+                    </div>
+                  {/if}
+                </div>
+                <div class="field-row">
+                  <div class="field">
+                    <label for="rot-new-pass">New passphrase (8+ chars)</label>
+                    <PasswordInput id="rot-new-pass" autocomplete="new-password" bind:value={newPass} />
+                  </div>
+                  <div class="field">
+                    <label for="rot-new-salt">New secret salt (opt.)</label>
+                    <PasswordInput id="rot-new-salt" placeholder="Optional" bind:value={newSalt} />
+                  </div>
+                </div>
+                <p class="rotate-tip">
+                  After rotating, tap <strong>Sync</strong> here. On Android (or another PC), open the <strong>Re-sync</strong> tab on the lock screen to pull the new key safely.
+                </p>
+                <button type="button" class="btn btn-secondary" disabled={rotating} onclick={runRotation}>
+                  {rotating ? "Re-encrypting vault…" : "Rotate Key & Re-Encrypt Vault"}
+                </button>
+              </div>
+            {/if}
+          </div>
+
+          <div class="alert alert-info">
+            <Icon name="shield" size={16} />
+            <span>Notes & attachments are encrypted locally with <strong>Argon2id + AES-256-GCM</strong>. Credentials never leave this device.</span>
+          </div>
+
+          <button type="button" class="btn btn-secondary" onclick={exportAllBackup}>
+            <Icon name="download" size={14} />
+            Export All Notes (.md backup)
+          </button>
+        {:else}
+          <div class="meta-box update-summary-box">
+            <div class="update-version-row">
+              <div>
+                <div class="box-heading">Installed Version</div>
+                <div class="installed-version">Rust Notes v{appInfo?.version ?? "—"}</div>
+              </div>
+              <span class="platform-pill">{platformLabel(appInfo?.platform)}</span>
+            </div>
+
+            <label class="checkbox-row" style="margin-top:4px;">
+              <input type="checkbox" bind:checked={settings.auto_check_updates} />
+              <span>Check for updates on startup</span>
+            </label>
+
+            <div class="field" style="margin-top:4px;">
+              <label for="cfg-gh-token">Optional GitHub token (for private repo releases)</label>
+              <PasswordInput
+                id="cfg-gh-token"
+                placeholder="Fine-grained read-only token (Contents: Read)"
+                bind:value={settings.github_update_token}
+              />
+            </div>
+
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={checkingUpdate}
+              onclick={runUpdateCheck}
+            >
+              <Icon name={checkingUpdate ? "sync" : "arrow-up-circle"} size={15} className={checkingUpdate ? "spin" : ""} />
+              {checkingUpdate ? "Checking GitHub Releases…" : "Check for Updates"}
+            </button>
+          </div>
+
+          {#if updateResult}
+            <div
+              class={[
+                "update-result-card",
+                {
+                  available: updateResult.status === "update_available",
+                  current: updateResult.status === "up_to_date",
+                },
+              ]}
+            >
+              <div class="update-result-head">
+                <Icon
+                  name={updateResult.status === "update_available" ? "arrow-up-circle" : updateResult.status === "up_to_date" ? "check" : "cloud"}
+                  size={16}
+                />
+                <strong>
+                  {#if updateResult.status === "update_available"}
+                    v{updateResult.latest_version} available
+                  {:else if updateResult.status === "up_to_date"}
+                    Up to date
+                  {:else}
+                    No release detected
+                  {/if}
+                </strong>
+              </div>
+              <p class="update-result-msg">{updateResult.message}</p>
+              {#if updateResult.release_notes}
+                <pre class="release-notes-box">{updateResult.release_notes}</pre>
+              {/if}
+              <div class="update-result-actions">
+                {#if updateResult.download_url}
+                  <a
+                    class="btn btn-primary"
+                    href={updateResult.download_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <Icon name="download" size={14} />
+                    Download {updateResult.asset_name ?? "Installer"}
+                  </a>
+                {/if}
+                {#if updateResult.release_url}
+                  <a
+                    class="btn btn-secondary"
+                    href={updateResult.release_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <Icon name="external-link" size={14} />
+                    Open Releases
+                  </a>
+                {/if}
+              </div>
+            </div>
+          {/if}
+        {/if}
+
+        <div class="modal-actions" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-secondary" onclick={onClose}>Close</button>
+          <button type="submit" class="btn btn-primary" disabled={saving}>
+            {saving ? "Saving…" : "Save Settings"}
+          </button>
         </div>
       </form>
     {/if}

@@ -59,10 +59,30 @@ export interface B2Settings {
   application_key: string;
 }
 
+export interface AppInfo {
+  version: string;
+  platform: string;
+  repo: string;
+}
+
+export interface UpdateCheckResult {
+  status: "update_available" | "up_to_date" | "unavailable";
+  current_version: string;
+  latest_version: string | null;
+  release_url: string | null;
+  download_url: string | null;
+  asset_name: string | null;
+  published_at: string | null;
+  release_notes: string | null;
+  message: string;
+}
+
 export interface CloudSettings {
   active_provider: "koofr" | "b2";
   auto_sync_on_unlock: boolean;
   auto_sync_on_save: boolean;
+  auto_check_updates: boolean;
+  github_update_token: string;
   koofr: KoofrSettings;
   b2: B2Settings;
 }
@@ -83,6 +103,8 @@ export function defaultCloudSettings(): CloudSettings {
     active_provider: "koofr",
     auto_sync_on_unlock: false,
     auto_sync_on_save: false,
+    auto_check_updates: true,
+    github_update_token: "",
     koofr: {
       base_url: "https://app.koofr.net/dav/Koofr",
       email: "",
