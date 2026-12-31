@@ -6,6 +6,16 @@ All notable changes to **Rust Notes** follow [Semantic Versioning](https://semve
 - **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
 - **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
 
+## v1.4.0 — 2026-12-31
+
+### Added & Improved
+- **Cleaner Editor Toolbar (`⋯` More Menu)**: Consolidated History, Duplicate, Print/PDF, Export `.md`, Export `.html`, and Delete into one responsive menu on both desktop and mobile.
+- **Unified `Aa` Appearance Popover**: Single control panel for **5 Themes** (`Paper`, `Sepia`, `Slate`, `Dark`, `OLED`), **4 Accent Colors** (`Teal`, `Terracotta`, `Indigo`, `Amber`), **Reading Font**, **Text Size**, and **Roomy / Compact** list density.
+- **Collapsible Filters Drawer & Sync Status**: Tucked Smart Views, Folders, and Tags behind a single filter toggle with count badge, plus a live Sync Status dot (`Synced X ago` / `Unsynced local edits`) in the footer.
+- **Document Outline, Copy Code & Image Lightbox**: Toggle heading outline (`# / ## / ###`) to jump fast, one-click `Copy` button on fenced code blocks, and tap-to-zoom lightbox on attached images.
+- **Thumb-Friendly Android Layout**: Bottom-right floating `+` button and bottom formatting bar right above the keyboard (reusing the same DOM via CSS flex order — zero duplication).
+- **Rich Reading Polish**: Strikethrough completed tasks, zebra-striped tables, tinted blockquotes, and `prefers-reduced-motion` support.
+
 ## v1.3.0 — 2026-12-31
 
 ### Fixed

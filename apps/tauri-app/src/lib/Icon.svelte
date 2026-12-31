@@ -34,7 +34,10 @@
     | "check-square"
     | "history"
     | "smartphone"
-    | "file-code";
+    | "file-code"
+    | "more"
+    | "sliders"
+    | "outline";
 
   let {
     name,
@@ -167,5 +170,20 @@
     <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
     <path d="M14 2v4a2 2 0 0 0 2 2h4" />
     <path d="m10 13-2 2 2 2M14 17l2-2-2-2" />
+  {:else if name === "more"}
+    <circle cx="12" cy="12" r="1.2" fill="currentColor" />
+    <circle cx="19" cy="12" r="1.2" fill="currentColor" />
+    <circle cx="5" cy="12" r="1.2" fill="currentColor" />
+  {:else if name === "sliders"}
+    <line x1="4" x2="20" y1="6" y2="6" />
+    <line x1="7" x2="17" y1="12" y2="12" />
+    <line x1="10" x2="14" y1="18" y2="18" />
+  {:else if name === "outline"}
+    <line x1="8" x2="21" y1="6" y2="6" />
+    <line x1="12" x2="21" y1="12" y2="12" />
+    <line x1="12" x2="21" y1="18" y2="18" />
+    <circle cx="4" cy="6" r="1" fill="currentColor" />
+    <circle cx="8" cy="12" r="1" fill="currentColor" />
+    <circle cx="8" cy="18" r="1" fill="currentColor" />
   {/if}
 </svg>

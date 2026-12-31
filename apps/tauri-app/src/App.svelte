@@ -24,15 +24,52 @@
   type SortBy = "newest" | "oldest" | "title";
   type ReaderFont = "serif" | "sans" | "mono";
   type ReaderSize = "sm" | "md" | "lg";
+  type ThemeName = "light" | "sepia" | "slate" | "dark" | "oled";
+  type AccentName = "teal" | "terracotta" | "indigo" | "amber";
+  type CardDensity = "comfortable" | "compact";
+
+  const THEME_OPTIONS: { id: ThemeName; label: string }[] = [
+    { id: "light", label: "Paper" },
+    { id: "sepia", label: "Sepia" },
+    { id: "slate", label: "Slate" },
+    { id: "dark", label: "Dark" },
+    { id: "oled", label: "OLED" },
+  ];
+
+  const ACCENT_OPTIONS: { id: AccentName; label: string; swatch: string }[] = [
+    { id: "teal", label: "Forest Teal", swatch: "#2a594c" },
+    { id: "terracotta", label: "Terracotta", swatch: "#b04a32" },
+    { id: "indigo", label: "Indigo Ink", swatch: "#364f8a" },
+    { id: "amber", label: "Warm Amber", swatch: "#9f6415" },
+  ];
 
   const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
   const UNFILED_FOLDER = "__unfiled__";
 
-  let theme = $state<"light" | "dark">(
-    typeof localStorage !== "undefined" && localStorage.getItem("rust-notes-theme") === "dark"
-      ? "dark"
+  let theme = $state<ThemeName>(
+    typeof localStorage !== "undefined"
+      ? ((localStorage.getItem("rust-notes-theme") as ThemeName) || "light")
       : "light",
   );
+
+  let accent = $state<AccentName>(
+    typeof localStorage !== "undefined"
+      ? ((localStorage.getItem("rust-notes-accent") as AccentName) || "teal")
+      : "teal",
+  );
+
+  let cardDensity = $state<CardDensity>(
+    typeof localStorage !== "undefined"
+      ? ((localStorage.getItem("rust-notes-density") as CardDensity) || "comfortable")
+      : "comfortable",
+  );
+
+  let lastSyncedAt = $state<string | null>(
+    typeof localStorage !== "undefined"
+      ? localStorage.getItem("rust-notes-last-synced")
+      : null,
+  );
+  let hasUnsyncedEdits = $state(false);
 
   let autoLockMinutes = $state<number>(
     typeof localStorage !== "undefined"
@@ -68,7 +105,12 @@
   let focusMode = $state(false);
   let showPalette = $state(false);
   let showDisplayMenu = $state(false);
+  let showMoreMenu = $state(false);
+  let showOutline = $state(false);
+  let showFilters = $state(false);
   let showHistoryModal = $state(false);
+  let lightboxSrc = $state<string | null>(null);
+  let lightboxAlt = $state("");
 
   let notes = $state<NoteSummary[]>([]);
   let trash = $state<NoteSummary[]>([]);
@@ -120,6 +162,21 @@
   });
 
   $effect(() => {
+    document.documentElement.setAttribute("data-accent", accent);
+    localStorage.setItem("rust-notes-accent", accent);
+  });
+
+  $effect(() => {
+    localStorage.setItem("rust-notes-density", cardDensity);
+  });
+
+  $effect(() => {
+    if (lastSyncedAt) {
+      localStorage.setItem("rust-notes-last-synced", lastSyncedAt);
+    }
+  });
+
+  $effect(() => {
     localStorage.setItem("rust-notes-autolock", String(autoLockMinutes));
   });
 
@@ -143,6 +200,15 @@
   $effect(() => {
     function onKeydown(e: KeyboardEvent) {
       if (e.key === "Escape") {
+        if (lightboxSrc) {
+          lightboxSrc = null;
+          return;
+        }
+        if (showMoreMenu) {
+          showMoreMenu = false;
+          confirmDelete = false;
+          return;
+        }
         if (showDisplayMenu) {
           showDisplayMenu = false;
           return;
@@ -182,9 +248,9 @@
     return () => window.removeEventListener("keydown", onKeydown);
   });
 
-  // Close popover menus on outside click
+  // Close popover menus on outside click (single shared listener)
   $effect(() => {
-    if (!showTemplateMenu && !showDisplayMenu) return;
+    if (!showTemplateMenu && !showDisplayMenu && !showMoreMenu) return;
     function onDocClick(e: MouseEvent) {
       const target = e.target as HTMLElement | null;
       if (showTemplateMenu && !target?.closest(".new-note-group")) {
@@ -192,6 +258,10 @@
       }
       if (showDisplayMenu && !target?.closest(".display-menu-wrap")) {
         showDisplayMenu = false;
+      }
+      if (showMoreMenu && !target?.closest(".more-menu-wrap")) {
+        showMoreMenu = false;
+        confirmDelete = false;
       }
     }
     window.addEventListener("click", onDocClick);
@@ -273,6 +343,27 @@
             toggleTaskCheckbox(idx);
           }
         }
+        return;
+      }
+
+      const copyBtn = target.closest<HTMLButtonElement>("button.copy-code-btn");
+      if (copyBtn) {
+        const codeEl = copyBtn.closest(".code-block-wrap")?.querySelector("code");
+        if (codeEl) {
+          void navigator.clipboard.writeText(codeEl.textContent ?? "").then(() => {
+            copyBtn.textContent = "Copied";
+            setTimeout(() => {
+              copyBtn.textContent = "Copy";
+            }, 1400);
+          });
+        }
+        return;
+      }
+
+      const img = target.closest<HTMLImageElement>("img");
+      if (img && img.src) {
+        lightboxSrc = img.src;
+        lightboxAlt = img.alt || "Attachment preview";
       }
     }
 
@@ -327,7 +418,7 @@
   }
 
   function toggleTheme() {
-    theme = theme === "light" ? "dark" : "light";
+    theme = theme === "dark" || theme === "oled" ? "light" : "dark";
   }
 
   async function handleUnlocked(next: VaultStatus, msg?: string) {
@@ -496,6 +587,53 @@
       .join("");
   }
 
+  let activeFilterCount = $derived(
+    (smartView !== "all" ? 1 : 0) + (activeFolder ? 1 : 0) + (activeTag ? 1 : 0),
+  );
+
+  let docOutline = $derived.by(() => {
+    const items: { id: string; level: number; text: string; line: number }[] = [];
+    const lines = (draftBody || "").split("\n");
+    let inFence = false;
+    let idx = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^\s*```/.test(line)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const m = line.match(/^(#{1,3})\s+(.+?)\s*#*\s*$/);
+      if (m) {
+        items.push({
+          id: `heading-${idx++}`,
+          level: m[1].length,
+          text: m[2].trim(),
+          line: i,
+        });
+      }
+    }
+    return items;
+  });
+
+  function jumpToHeading(item: { id: string; line: number }) {
+    if (previewEl) {
+      const target = previewEl.querySelector(`#${item.id}`);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    }
+    if (textareaEl && (editorMode === "edit" || editorMode === "split")) {
+      const lines = draftBody.split("\n");
+      let pos = 0;
+      for (let i = 0; i < item.line && i < lines.length; i++) {
+        pos += lines[i].length + 1;
+      }
+      textareaEl.focus();
+      textareaEl.setSelectionRange(pos, pos);
+    }
+  }
+
   let renderedHtml = $derived.by(() => {
     const withAttachments = (draftBody || "").replace(
       /rattach:\/\/([0-9a-f-]{36})/gi,
@@ -506,18 +644,31 @@
 
     // Make GFM task list checkboxes interactive by indexing each checkbox outside code blocks.
     let taskIdx = 0;
-    const interactive = raw.replace(
+    const withTasks = raw.replace(
       /<input\b([^>]*?)type="checkbox"([^>]*?)>/gi,
-      (match, before: string, after: string) => {
+      (_match, before: string, after: string) => {
         const checked = /\bchecked\b/i.test(before + after);
         const idx = taskIdx++;
         return `<input type="checkbox" class="task-checkbox" data-task-index="${idx}"${checked ? " checked" : ""} />`;
       },
     );
 
-    return DOMPurify.sanitize(interactive, {
-      ADD_TAGS: ["input"],
-      ADD_ATTR: ["type", "checked", "data-task-index", "data-wiki", "class"],
+    // Add anchor IDs to h1–h3 headings matching docOutline indices.
+    let hIdx = 0;
+    const withHeadings = withTasks.replace(
+      /<(h[1-3])>/gi,
+      (_m, tag: string) => `<${tag} id="heading-${hIdx++}">`,
+    );
+
+    // Wrap fenced code blocks with a clean one-click Copy button.
+    const withCopy = withHeadings.replace(
+      /<pre>([\s\S]*?)<\/pre>/gi,
+      '<div class="code-block-wrap"><button type="button" class="copy-code-btn">Copy</button><pre>$1</pre></div>',
+    );
+
+    return DOMPurify.sanitize(withCopy, {
+      ADD_TAGS: ["input", "button"],
+      ADD_ATTR: ["type", "checked", "data-task-index", "data-wiki", "class", "id"],
       ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|data:image\/)|#|[^a-z]|[a-z+.-]+(?:[^a-z+.-:]|$))/i,
     });
   });
@@ -751,6 +902,7 @@
       draftTags = [...updated.tags];
       isSaving = false;
       saveLabel = "Encrypted locally";
+      hasUnsyncedEdits = true;
       await refreshNotes();
       scheduleAutoSync();
     } catch (err) {
@@ -999,6 +1151,8 @@
     try {
       const report = await api.syncNow();
       keyMismatchBanner = "";
+      hasUnsyncedEdits = false;
+      lastSyncedAt = new Date().toISOString();
       await refreshNotes();
       if (activeNote) {
         try {
@@ -1167,11 +1321,24 @@
                 id="search-notes-input"
                 class="input search-input"
                 type="search"
-                placeholder="Search… (Ctrl+K jumps)"
+                placeholder="Search…"
                 bind:value={searchQuery}
                 oninput={onSearchInput}
               />
             </div>
+            <button
+              type="button"
+              class={["btn filter-toggle-btn", showFilters || activeFilterCount > 0 ? "btn-active-tint" : "btn-secondary"]}
+              title="Toggle filters & views"
+              aria-label="Toggle filters"
+              aria-expanded={showFilters}
+              onclick={() => (showFilters = !showFilters)}
+            >
+              <Icon name="sliders" size={14} />
+              {#if activeFilterCount > 0}
+                <span class="filter-badge tab-num">{activeFilterCount}</span>
+              {/if}
+            </button>
             <select
               class="select sort-select"
               aria-label="Sort notes"
@@ -1184,115 +1351,119 @@
             </select>
           </div>
 
-          <div class="tag-strip" aria-label="Smart views">
-            <button
-              type="button"
-              class={["smart-chip", { active: smartView === "all" }]}
-              onclick={() => (smartView = "all")}
-            >
-              All
-            </button>
-            {#if smartViewCounts.tasks > 0 || smartView === "tasks"}
-              <button
-                type="button"
-                class={["smart-chip", { active: smartView === "tasks" }]}
-                onclick={() => (smartView = smartView === "tasks" ? "all" : "tasks")}
-              >
-                <Icon name="check-square" size={11} />
-                Tasks <span class="tab-num">{smartViewCounts.tasks}</span>
-              </button>
-            {/if}
-            {#if smartViewCounts.files > 0 || smartView === "files"}
-              <button
-                type="button"
-                class={["smart-chip", { active: smartView === "files" }]}
-                onclick={() => (smartView = smartView === "files" ? "all" : "files")}
-              >
-                <Icon name="paperclip" size={11} />
-                Files <span class="tab-num">{smartViewCounts.files}</span>
-              </button>
-            {/if}
-            {#if smartViewCounts.untagged > 0 || smartView === "untagged"}
-              <button
-                type="button"
-                class={["smart-chip", { active: smartView === "untagged" }]}
-                onclick={() => (smartView = smartView === "untagged" ? "all" : "untagged")}
-              >
-                Untagged <span class="tab-num">{smartViewCounts.untagged}</span>
-              </button>
-            {/if}
-            {#if smartView !== "all" || activeFolder || activeTag}
-              <button
-                type="button"
-                class="clear-filter-chip"
-                onclick={() => {
-                  smartView = "all";
-                  activeFolder = null;
-                  activeTag = null;
-                }}
-              >
-                Clear
-              </button>
-            {/if}
-          </div>
+          {#if showFilters}
+            <div class="filters-drawer">
+              <div class="tag-strip" aria-label="Smart views">
+                <button
+                  type="button"
+                  class={["smart-chip", { active: smartView === "all" }]}
+                  onclick={() => (smartView = "all")}
+                >
+                  All
+                </button>
+                {#if smartViewCounts.tasks > 0 || smartView === "tasks"}
+                  <button
+                    type="button"
+                    class={["smart-chip", { active: smartView === "tasks" }]}
+                    onclick={() => (smartView = smartView === "tasks" ? "all" : "tasks")}
+                  >
+                    <Icon name="check-square" size={11} />
+                    Tasks <span class="tab-num">{smartViewCounts.tasks}</span>
+                  </button>
+                {/if}
+                {#if smartViewCounts.files > 0 || smartView === "files"}
+                  <button
+                    type="button"
+                    class={["smart-chip", { active: smartView === "files" }]}
+                    onclick={() => (smartView = smartView === "files" ? "all" : "files")}
+                  >
+                    <Icon name="paperclip" size={11} />
+                    Files <span class="tab-num">{smartViewCounts.files}</span>
+                  </button>
+                {/if}
+                {#if smartViewCounts.untagged > 0 || smartView === "untagged"}
+                  <button
+                    type="button"
+                    class={["smart-chip", { active: smartView === "untagged" }]}
+                    onclick={() => (smartView = smartView === "untagged" ? "all" : "untagged")}
+                  >
+                    Untagged <span class="tab-num">{smartViewCounts.untagged}</span>
+                  </button>
+                {/if}
+                {#if activeFilterCount > 0}
+                  <button
+                    type="button"
+                    class="clear-filter-chip"
+                    onclick={() => {
+                      smartView = "all";
+                      activeFolder = null;
+                      activeTag = null;
+                    }}
+                  >
+                    Clear
+                  </button>
+                {/if}
+              </div>
 
-          {#if allFolders.length > 0}
-            <div class="tag-strip" aria-label="Filter by folder">
-              <button
-                type="button"
-                class={["folder-chip", { active: activeFolder === null }]}
-                onclick={() => (activeFolder = null)}
-              >
-                <Icon name="folder" size={11} />
-                All
-              </button>
-              {#each allFolders as folder}
-                <button
-                  type="button"
-                  class={["folder-chip", { active: activeFolder === folder }]}
-                  onclick={() => (activeFolder = activeFolder === folder ? null : folder)}
-                >
-                  <Icon name="folder" size={11} />
-                  {folder}
-                </button>
-              {/each}
-              {#if hasUnfiledNotes}
-                <button
-                  type="button"
-                  class={["folder-chip", { active: activeFolder === UNFILED_FOLDER }]}
-                  onclick={() =>
-                    (activeFolder = activeFolder === UNFILED_FOLDER ? null : UNFILED_FOLDER)}
-                >
-                  Unfiled
-                </button>
+              {#if allFolders.length > 0}
+                <div class="tag-strip" aria-label="Filter by folder">
+                  <button
+                    type="button"
+                    class={["folder-chip", { active: activeFolder === null }]}
+                    onclick={() => (activeFolder = null)}
+                  >
+                    <Icon name="folder" size={11} />
+                    All
+                  </button>
+                  {#each allFolders as folder}
+                    <button
+                      type="button"
+                      class={["folder-chip", { active: activeFolder === folder }]}
+                      onclick={() => (activeFolder = activeFolder === folder ? null : folder)}
+                    >
+                      <Icon name="folder" size={11} />
+                      {folder}
+                    </button>
+                  {/each}
+                  {#if hasUnfiledNotes}
+                    <button
+                      type="button"
+                      class={["folder-chip", { active: activeFolder === UNFILED_FOLDER }]}
+                      onclick={() =>
+                        (activeFolder = activeFolder === UNFILED_FOLDER ? null : UNFILED_FOLDER)}
+                    >
+                      Unfiled
+                    </button>
+                  {/if}
+                </div>
               {/if}
-            </div>
-          {/if}
 
-          {#if allTags.length > 0}
-            <div class="tag-strip" aria-label="Filter by tag">
-              <button
-                type="button"
-                class={["tag-chip", { active: activeTag === null }]}
-                onclick={() => (activeTag = null)}
-              >
-                All Tags
-              </button>
-              {#each allTags as tag}
-                <button
-                  type="button"
-                  class={["tag-chip", { active: activeTag === tag }]}
-                  onclick={() => (activeTag = activeTag === tag ? null : tag)}
-                >
-                  #{tag}
-                </button>
-              {/each}
+              {#if allTags.length > 0}
+                <div class="tag-strip" aria-label="Filter by tag">
+                  <button
+                    type="button"
+                    class={["tag-chip", { active: activeTag === null }]}
+                    onclick={() => (activeTag = null)}
+                  >
+                    All Tags
+                  </button>
+                  {#each allTags as tag}
+                    <button
+                      type="button"
+                      class={["tag-chip", { active: activeTag === tag }]}
+                      onclick={() => (activeTag = activeTag === tag ? null : tag)}
+                    >
+                      #{tag}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
             </div>
           {/if}
         {/if}
       </div>
 
-      <div class="note-list" aria-label={sidebarTab === "notes" ? "Notes list" : "Trash list"}>
+      <div class={["note-list", { compact: cardDensity === "compact" }]} aria-label={sidebarTab === "notes" ? "Notes list" : "Trash list"}>
         {#if sidebarTab === "notes"}
           {#if filteredNotes.length === 0}
             <div class="sidebar-empty">
@@ -1394,6 +1565,29 @@
       </div>
 
       <div class="sidebar-footer">
+        <div class="sync-status-row">
+          <span
+            class={[
+              "sync-status-dot",
+              {
+                unsynced: hasUnsyncedEdits,
+                synced: !hasUnsyncedEdits && Boolean(lastSyncedAt),
+              },
+            ]}
+          ></span>
+          <span class="tab-num">
+            {#if syncing}
+              Syncing with {activeProvider === "koofr" ? "Koofr" : "B2"}…
+            {:else if hasUnsyncedEdits}
+              Unsynced local edits
+            {:else if lastSyncedAt}
+              Synced {formatRelative(lastSyncedAt)}
+            {:else}
+              Not synced yet
+            {/if}
+          </span>
+        </div>
+
         {#if updateResult?.status === "update_available"}
           <button
             type="button"
@@ -1441,6 +1635,16 @@
           </span>
         </div>
       </div>
+
+      <button
+        type="button"
+        class="mobile-fab"
+        aria-label="New note"
+        title="New note"
+        onclick={() => createNewNote()}
+      >
+        <Icon name="plus" size={22} />
+      </button>
     </aside>
 
     <section class="editor-pane" aria-label="Note editor">
@@ -1573,20 +1777,63 @@
           </div>
 
           <div class="toolbar-group">
+            {#if docOutline.length > 0 || showOutline}
+              <button
+                type="button"
+                class={["icon-btn", { active: showOutline }]}
+                title="Document outline"
+                aria-label="Toggle outline"
+                aria-expanded={showOutline}
+                onclick={() => (showOutline = !showOutline)}
+              >
+                <Icon name="outline" size={16} />
+              </button>
+            {/if}
+
             <div class="display-menu-wrap">
               <button
                 type="button"
                 class={["btn", showDisplayMenu ? "btn-active-tint" : "btn-ghost"]}
-                title="Reading font & size"
-                aria-label="Typography settings"
+                title="Appearance, theme & typography"
+                aria-label="Appearance settings"
                 aria-expanded={showDisplayMenu}
-                onclick={() => (showDisplayMenu = !showDisplayMenu)}
+                onclick={() => {
+                  showDisplayMenu = !showDisplayMenu;
+                  showMoreMenu = false;
+                }}
               >
                 <span class="aa-glyph">Aa</span>
               </button>
               {#if showDisplayMenu}
-                <div class="display-popover" role="dialog" aria-label="Typography">
-                  <div class="display-label">Font</div>
+                <div class="display-popover appearance-popover" role="dialog" aria-label="Appearance">
+                  <div class="display-label">Theme</div>
+                  <div class="theme-chips">
+                    {#each THEME_OPTIONS as opt (opt.id)}
+                      <button
+                        type="button"
+                        class={["theme-chip", { active: theme === opt.id }]}
+                        onclick={() => (theme = opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    {/each}
+                  </div>
+
+                  <div class="display-label" style="margin-top:10px;">Accent</div>
+                  <div class="accent-swatches">
+                    {#each ACCENT_OPTIONS as opt (opt.id)}
+                      <button
+                        type="button"
+                        class={["accent-swatch", { active: accent === opt.id }]}
+                        title={opt.label}
+                        aria-label={opt.label}
+                        style={`--swatch:${opt.swatch}`}
+                        onclick={() => (accent = opt.id)}
+                      ></button>
+                    {/each}
+                  </div>
+
+                  <div class="display-label" style="margin-top:10px;">Reading Font</div>
                   <div class="segmented" style="width:100%;">
                     <button
                       type="button"
@@ -1610,7 +1857,8 @@
                       Mono
                     </button>
                   </div>
-                  <div class="display-label" style="margin-top:8px;">Size</div>
+
+                  <div class="display-label" style="margin-top:10px;">Text Size</div>
                   <div class="segmented" style="width:100%;">
                     <button
                       type="button"
@@ -1634,9 +1882,28 @@
                       Large
                     </button>
                   </div>
+
+                  <div class="display-label" style="margin-top:10px;">List Density</div>
+                  <div class="segmented two" style="width:100%;">
+                    <button
+                      type="button"
+                      class={{ active: cardDensity === "comfortable" }}
+                      onclick={() => (cardDensity = "comfortable")}
+                    >
+                      Roomy
+                    </button>
+                    <button
+                      type="button"
+                      class={{ active: cardDensity === "compact" }}
+                      onclick={() => (cardDensity = "compact")}
+                    >
+                      Compact
+                    </button>
+                  </div>
                 </div>
               {/if}
             </div>
+
             <button
               type="button"
               class={["btn", activeNote.pinned ? "btn-active-tint" : "btn-ghost"]}
@@ -1647,66 +1914,106 @@
               <Icon name="pin" size={15} filled={activeNote.pinned} />
               <span class="desktop-label">{activeNote.pinned ? "Pinned" : "Pin"}</span>
             </button>
-            <button
-              type="button"
-              class="btn btn-ghost"
-              onclick={async () => {
-                await flushSave();
-                showHistoryModal = true;
-              }}
-              title="Encrypted version history"
-              aria-label="Version history"
-            >
-              <Icon name="history" size={15} />
-              <span class="desktop-label">History</span>
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost desktop-only-btn"
-              onclick={handleDuplicate}
-              title="Duplicate note"
-              aria-label="Duplicate note"
-            >
-              <Icon name="copy" size={15} />
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost print-btn"
-              onclick={handlePrint}
-              title="Print or Save as PDF (Ctrl+P)"
-              aria-label="Print note"
-            >
-              <Icon name="printer" size={15} />
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost desktop-only-btn"
-              onclick={handleExportHtml}
-              title="Export standalone HTML"
-              aria-label="Export HTML"
-            >
-              <Icon name="file-code" size={15} />
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost"
-              onclick={handleExport}
-              title="Export as Markdown"
-              aria-label="Export Markdown"
-            >
-              <Icon name="download" size={15} />
-              <span class="desktop-label">.md</span>
-            </button>
-            <button
-              type="button"
-              class={["btn", confirmDelete ? "btn-danger" : "btn-ghost"]}
-              onclick={handleDelete}
-              title="Move note to Trash"
-              aria-label={confirmDelete ? "Confirm delete" : "Delete note"}
-            >
-              <Icon name="trash" size={15} />
-              <span class="desktop-label">{confirmDelete ? "Confirm" : "Delete"}</span>
-            </button>
+
+            <div class="more-menu-wrap">
+              <button
+                type="button"
+                class={["icon-btn", { active: showMoreMenu }]}
+                title="More note actions"
+                aria-label="More actions"
+                aria-expanded={showMoreMenu}
+                onclick={() => {
+                  showMoreMenu = !showMoreMenu;
+                  showDisplayMenu = false;
+                  confirmDelete = false;
+                }}
+              >
+                <Icon name="more" size={18} />
+              </button>
+              {#if showMoreMenu}
+                <div class="more-popover" role="menu" aria-label="Note actions">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="more-item"
+                    onclick={async () => {
+                      showMoreMenu = false;
+                      await flushSave();
+                      showHistoryModal = true;
+                    }}
+                  >
+                    <Icon name="history" size={14} />
+                    <span>Version History</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="more-item"
+                    onclick={() => {
+                      showMoreMenu = false;
+                      void handleDuplicate();
+                    }}
+                  >
+                    <Icon name="copy" size={14} />
+                    <span>Duplicate Note</span>
+                  </button>
+                  <hr class="section-divider" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="more-item"
+                    onclick={() => {
+                      showMoreMenu = false;
+                      void handleExport();
+                    }}
+                  >
+                    <Icon name="download" size={14} />
+                    <span>Export Markdown (.md)</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="more-item"
+                    onclick={() => {
+                      showMoreMenu = false;
+                      void handleExportHtml();
+                    }}
+                  >
+                    <Icon name="file-code" size={14} />
+                    <span>Export Styled HTML</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class="more-item print-btn"
+                    onclick={() => {
+                      showMoreMenu = false;
+                      handlePrint();
+                    }}
+                  >
+                    <Icon name="printer" size={14} />
+                    <span>Print / Save as PDF</span>
+                  </button>
+                  <hr class="section-divider" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    class={["more-item danger", { armed: confirmDelete }]}
+                    onclick={async () => {
+                      if (!confirmDelete) {
+                        confirmDelete = true;
+                        return;
+                      }
+                      showMoreMenu = false;
+                      await handleDelete();
+                    }}
+                  >
+                    <Icon name="trash" size={14} />
+                    <span>{confirmDelete ? "Tap again to Delete" : "Move to Trash"}</span>
+                  </button>
+                </div>
+              {/if}
+            </div>
           </div>
         </div>
 
@@ -1804,7 +2111,7 @@
           </div>
         {/if}
 
-        <div class={["editor-body-wrap", { split: editorMode === "split", reading: editorMode === "preview" }]}>
+        <div class={["editor-body-wrap", { split: editorMode === "split", reading: editorMode === "preview", "has-outline": showOutline && docOutline.length > 0 }]}>
           {#if editorMode === "edit" || editorMode === "split"}
             <textarea
               id="note-body-textarea"
@@ -1826,6 +2133,21 @@
                 </p>
               {/if}
             </article>
+          {/if}
+
+          {#if showOutline && docOutline.length > 0}
+            <nav class="outline-panel" aria-label="Document outline">
+              <div class="outline-title">Outline</div>
+              {#each docOutline as h (h.id)}
+                <button
+                  type="button"
+                  class={["outline-item", `lvl-${h.level}`]}
+                  onclick={() => jumpToHeading(h)}
+                >
+                  {h.text}
+                </button>
+              {/each}
+            </nav>
           {/if}
         </div>
 
@@ -1947,6 +2269,28 @@
         scheduleAutoSync();
       }}
     />
+  {/if}
+
+  {#if lightboxSrc}
+    <div
+      class="lightbox-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={lightboxAlt}
+      tabindex="-1"
+      onclick={(e) => e.target === e.currentTarget && (lightboxSrc = null)}
+      onkeydown={(e) => e.key === "Escape" && (lightboxSrc = null)}
+    >
+      <button
+        type="button"
+        class="lightbox-close"
+        aria-label="Close image preview"
+        onclick={() => (lightboxSrc = null)}
+      >
+        <Icon name="x" size={20} />
+      </button>
+      <img src={lightboxSrc} alt={lightboxAlt} class="lightbox-img" />
+    </div>
   {/if}
 
   {#if toast}

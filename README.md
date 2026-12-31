@@ -14,7 +14,8 @@ Get the latest **`.exe` / `.msi`** (Windows) or **`.apk`** (Android) from [GitHu
 - **100% Free Cloud Sync** — Works with **Koofr WebDAV** (10 GB free) and **Backblaze B2 S3** (10 GB free), no credit card needed. Mirror to both clouds in one click.
 - **Cross-Device Sync & QR Pairing** — Link Android in seconds by scanning the PIN-encrypted **QR code** from your PC (or loading a `.rnlink` file) — zero cloud password typing. Changed your passphrase? Open **Re-sync** on the lock screen.
 - **Smart Organization** — Folders, `#tags`, Pinned notes, Trash & Restore, Sort (`Newest` / `Oldest` / `A → Z`), and Smart Views (`Tasks` / `Files` / `Untagged`).
-- **Fast Writing Tools** — Markdown Edit/Split/Read, `[[Wiki Links]]` + backlinks, Starter Templates, clickable checklists with progress bar, **Version History** (encrypted undo snapshots), **Duplicate Note**, **Focus Mode** (`Ctrl+\`), **Command Palette** (`Ctrl+K` / `Ctrl+O`), `Aa` font & size switcher, and Export (`.md` / `.html` / PDF).
+- **Fast Writing Tools** — Markdown Edit/Split/Read, `[[Wiki Links]]` + backlinks, Outline, Copy Code, Image Zoom Lightbox, Templates, clickable checklists, **Version History**, **Focus Mode** (`Ctrl+\`), **Command Palette** (`Ctrl+K` / `Ctrl+O`), and Export (`.md` / `.html` / PDF).
+- **Themes & Mobile Polish** — 5 themes (`Paper`, `Sepia`, `Slate`, `Dark`, `OLED`), 4 accent colors, Roomy/Compact density, collapsible filters, floating `+` button & bottom toolbar on Android.
 
 ## Quick Shortcuts (Desktop)
 

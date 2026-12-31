@@ -22,7 +22,7 @@
     onUnlocked,
   }: {
     status: VaultStatus;
-    theme: "light" | "dark";
+    theme: "light" | "sepia" | "slate" | "dark" | "oled";
     appVersion?: string;
     initialMode?: Mode;
     initialNotice?: string;
@@ -229,7 +229,7 @@
         aria-label="Toggle theme"
         onclick={onToggleTheme}
       >
-        <Icon name={theme === "dark" ? "sun" : "moon"} size={17} />
+        <Icon name={theme === "dark" || theme === "oled" ? "sun" : "moon"} size={17} />
       </button>
     </div>
 
