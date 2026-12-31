@@ -45,6 +45,10 @@ pub struct NoteSummary {
     pub snippet: String,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub open_tasks: usize,
+    #[serde(default)]
+    pub has_attachments: bool,
 }
 
 impl Note {
@@ -153,6 +157,24 @@ impl Note {
             .take(80)
             .collect::<String>();
 
+        let mut open_tasks = 0usize;
+        let mut in_fence = false;
+        for line in self.body.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if !in_fence
+                && (trimmed.starts_with("- [ ]")
+                    || trimmed.starts_with("* [ ]")
+                    || trimmed.starts_with("+ [ ]"))
+            {
+                open_tasks += 1;
+            }
+        }
+        let has_attachments = self.body.to_ascii_lowercase().contains("rattach://");
+
         NoteSummary {
             id: self.id,
             title: self.title.clone(),
@@ -161,6 +183,8 @@ impl Note {
             updated_at: self.updated_at,
             snippet,
             pinned: self.pinned,
+            open_tasks,
+            has_attachments,
         }
     }
 

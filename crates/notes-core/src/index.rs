@@ -44,7 +44,9 @@ impl SearchIndex {
                 tags_json TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
                 snippet TEXT NOT NULL,
-                pinned INTEGER NOT NULL DEFAULT 0
+                pinned INTEGER NOT NULL DEFAULT 0,
+                open_tasks INTEGER NOT NULL DEFAULT 0,
+                has_attachments INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
@@ -95,15 +97,17 @@ impl SearchIndex {
 
         tx.execute(
             r#"
-            INSERT INTO notes_meta (id, title, folder, tags_json, updated_at, snippet, pinned)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO notes_meta (id, title, folder, tags_json, updated_at, snippet, pinned, open_tasks, has_attachments)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 folder = excluded.folder,
                 tags_json = excluded.tags_json,
                 updated_at = excluded.updated_at,
                 snippet = excluded.snippet,
-                pinned = excluded.pinned
+                pinned = excluded.pinned,
+                open_tasks = excluded.open_tasks,
+                has_attachments = excluded.has_attachments
             "#,
             params![
                 id_str,
@@ -113,6 +117,8 @@ impl SearchIndex {
                 note.updated_at.to_rfc3339(),
                 summary.snippet,
                 i32::from(note.pinned),
+                summary.open_tasks as i64,
+                i32::from(summary.has_attachments),
             ],
         )?;
 
@@ -143,7 +149,7 @@ impl SearchIndex {
 
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT m.id, m.title, m.folder, m.tags_json, m.updated_at, m.snippet, m.pinned
+            SELECT m.id, m.title, m.folder, m.tags_json, m.updated_at, m.snippet, m.pinned, m.open_tasks, m.has_attachments
             FROM notes_fts f
             INNER JOIN notes_meta m ON m.id = f.id
             WHERE notes_fts MATCH ?1
@@ -159,12 +165,34 @@ impl SearchIndex {
             let updated_str: String = row.get(4)?;
             let snippet: String = row.get(5)?;
             let pinned: i32 = row.get(6)?;
-            Ok((id_str, title, folder, tags_json, updated_str, snippet, pinned != 0))
+            let open_tasks: i64 = row.get(7)?;
+            let has_attachments: i32 = row.get(8)?;
+            Ok((
+                id_str,
+                title,
+                folder,
+                tags_json,
+                updated_str,
+                snippet,
+                pinned != 0,
+                open_tasks.max(0) as usize,
+                has_attachments != 0,
+            ))
         })?;
 
         let mut results = Vec::new();
         for row in rows {
-            let (id_str, title, folder, tags_json, updated_str, snippet, pinned) = row?;
+            let (
+                id_str,
+                title,
+                folder,
+                tags_json,
+                updated_str,
+                snippet,
+                pinned,
+                open_tasks,
+                has_attachments,
+            ) = row?;
             let id = Uuid::parse_str(&id_str)
                 .map_err(|e| NotesError::InvalidNoteFormat(format!("invalid UUID in index: {e}")))?;
             let tags: Vec<String> = serde_json::from_str(&tags_json)?;
@@ -182,6 +210,8 @@ impl SearchIndex {
                 updated_at,
                 snippet,
                 pinned,
+                open_tasks,
+                has_attachments,
             });
         }
 

@@ -491,17 +491,20 @@
 
             <label class="checkbox-row" style="margin-top:4px;">
               <input type="checkbox" bind:checked={settings.auto_check_updates} />
-              <span>Check for updates on startup</span>
+              <span>Check for updates on startup (public GitHub Releases — no setup needed)</span>
             </label>
 
-            <div class="field" style="margin-top:4px;">
-              <label for="cfg-gh-token">Optional GitHub token (for private repo releases)</label>
-              <PasswordInput
-                id="cfg-gh-token"
-                placeholder="Fine-grained read-only token (Contents: Read)"
-                bind:value={settings.github_update_token}
-              />
-            </div>
+            <details class="optional-details">
+              <summary>Advanced: custom GitHub token (optional)</summary>
+              <div class="field" style="margin-top:8px;">
+                <label for="cfg-gh-token">Read-only token (only needed if using a private fork)</label>
+                <PasswordInput
+                  id="cfg-gh-token"
+                  placeholder="Optional"
+                  bind:value={settings.github_update_token}
+                />
+              </div>
+            </details>
 
             <button
               type="button"

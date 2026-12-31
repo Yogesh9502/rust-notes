@@ -43,6 +43,8 @@ export interface NoteSummary {
   updated_at: string;
   snippet: string;
   pinned: boolean;
+  open_tasks: number;
+  has_attachments: boolean;
 }
 
 export interface KoofrSettings {

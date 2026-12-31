@@ -504,5 +504,20 @@ mod tests {
         assert_eq!(backlinks.len(), 1);
         assert_eq!(backlinks[0].id, linker.id);
         assert!(session.get_backlinks(linker.id).unwrap().is_empty());
+
+        // Smart-view summary fields: open_tasks skips fenced code blocks, has_attachments detects rattach://.
+        let smart = session
+            .create_note(
+                "Smart View Test",
+                "- [ ] Real task\n- [x] Done task\n```\n- [ ] Fake code task\n```\n![img](rattach://00000000-0000-0000-0000-000000000001)",
+                vec![],
+            )
+            .unwrap();
+        let sum = smart.summary();
+        assert_eq!(sum.open_tasks, 1);
+        assert!(sum.has_attachments);
+        let found = session.search_notes("Smart View").unwrap();
+        assert_eq!(found[0].open_tasks, 1);
+        assert!(found[0].has_attachments);
     }
 }

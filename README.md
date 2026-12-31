@@ -1,38 +1,34 @@
-# Rust Notes `v1.0.0`
+# Rust Notes
 
-Account-protected, zero-knowledge, local-first notes app for **Windows** (`.exe` / `.msi`) and **Android** (`.apk`), built with **Rust + Tauri v2 + Svelte 5** and synced over lifetime-free cloud storage (**Koofr WebDAV** & **Backblaze B2 S3**).
+Private, encrypted notes app for **Windows** and **Android** — synced with free cloud storage (**Koofr** & **Backblaze B2**).
 
-## Versioning & Releases
+## Download
 
-Starting with **`v1.0.0`**, Rust Notes uses [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.PATCH`) instead of phase numbers. See [CHANGELOG.md](CHANGELOG.md) for release notes.
+Get the latest **`.exe` / `.msi`** (Windows) or **`.apk`** (Android) from [GitHub Releases](https://github.com/Yogesh9502/rust-notes/releases/latest).
 
-- Push a version tag (e.g., `git tag v1.0.1 && git push origin v1.0.1`) to automatically build **Windows** (`.msi` / `.exe`) and **Android** (`.apk`) installers and publish a **GitHub Release**.
-- Both `.exe` and `.apk` include a built-in **Update Checker** (`Settings → Updates`) that compares versions against GitHub Releases and shows release notes + a direct download button when a newer version is available.
-  - **Public repo**: works automatically with zero setup.
-  - **Private repo**: paste an optional fine-grained read-only GitHub token (`Contents: Read`) under `Settings → Updates`.
+- Updates are checked **automatically inside the app** (`Settings → Updates`).
 
-## Highlights
+## Key Highlights
 
-- **Zero-Knowledge Security**: Every note (`.rnote`), attachment (`.rbin`, max 5 MB), folder, and tag is encrypted locally with **Argon2id + AES-256-GCM** using a random 16-byte salt plus optional secret salt/pepper. In-memory SQLite FTS5 search wipes on lock.
-- **Lifetime-Free Cloud Sync**: Two-way conflict-safe sync with **Koofr WebDAV** (10 GB free) and **Backblaze B2 S3v4** (10 GB free), **one-click Dual-Cloud Mirroring**, and **ETag delta sync skip**.
-- **Safe Cross-Device Passphrase Rotation & Android Re-sync**: Rotating credentials re-encrypts everything atomically and bumps `key_version`. Other devices safely verify the new passphrase via the lock screen **Re-sync** tab before replacing stale local data.
-- **Writing & Organization**: Folders/Notebooks, `#tags`, Pinned notes, Trash & Restore, `[[Wiki Links]]` + backlinks, Starter Templates, Interactive Read-mode checklists with live progress bar, **Focus Mode** (`Ctrl+\`), Print/Export PDF (`Ctrl+P`), and Export `.md`.
+- **Zero-Knowledge Encryption** — Notes, folders, and attachments (up to 5 MB) are encrypted on your device with **Argon2id + AES-256-GCM** + optional secret salt. Cloud providers never see your text.
+- **100% Free Cloud Sync** — Works with **Koofr WebDAV** (10 GB free) and **Backblaze B2 S3** (10 GB free), no credit card needed. Mirror to both clouds in one click.
+- **Cross-Device Sync & Re-sync** — Changed your passphrase on PC? Open **Re-sync** on Android's lock screen to safely update your phone.
+- **Smart Organization** — Folders, `#tags`, Pinned notes, Trash & Restore, Sort (`Newest` / `Oldest` / `A → Z`), and Smart Views (`Tasks` / `Files` / `Untagged`).
+- **Fast Writing Tools** — Markdown Edit/Split/Read, `[[Wiki Links]]` + backlinks, Starter Templates, clickable checklists with progress bar, **Focus Mode** (`Ctrl+\`), **Command Palette** (`Ctrl+K` / `Ctrl+O`), `Aa` font & size switcher, and Print/PDF (`Ctrl+P`).
 
-## Quick Start
+## Quick Shortcuts (Desktop)
 
-### Run Tests (Core Engine & CLI)
-```bash
-cargo test --workspace
-```
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+K` / `Ctrl+O` | Command Palette (jump to any note or action) |
+| `Ctrl+N` | New note |
+| `Ctrl+S` | Save & encrypt now |
+| `Ctrl+\` | Toggle Focus Mode |
+| `Ctrl+P` | Print / Save as PDF |
 
-### Run Desktop App Locally
-```powershell
-cd apps\tauri-app
-npm install
-npm run tauri dev
-```
+## Good to Know
 
-### Guides
-- [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md) — Windows, Koofr, and Backblaze B2 setup
-- [docs/ANDROID_GUIDE.md](docs/ANDROID_GUIDE.md) — Installing the `.apk` on Android
-- [CHANGELOG.md](CHANGELOG.md) — Version history
+- **No password reset:** Remember your vault passphrase (and secret salt if you turned it on).
+- **Koofr login:** Use a **WebDAV App Password** from Koofr Preferences, not your regular login password.
+- **Version history:** See [CHANGELOG.md](CHANGELOG.md).
+- **Setup guides:** [Windows & Cloud Setup](docs/SETUP_GUIDE.md) · [Android Install](docs/ANDROID_GUIDE.md)

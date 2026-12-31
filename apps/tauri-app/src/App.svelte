@@ -3,6 +3,7 @@
   import { marked } from "marked";
   import { api } from "./lib/api";
   import CloudModal from "./lib/CloudModal.svelte";
+  import CommandPalette from "./lib/CommandPalette.svelte";
   import Icon from "./lib/Icon.svelte";
   import { NOTE_TEMPLATES, type NoteTemplate } from "./lib/templates";
   import VaultGate from "./lib/VaultGate.svelte";
@@ -18,6 +19,10 @@
   type EditorMode = "edit" | "split" | "preview";
   type SidebarTab = "notes" | "trash";
   type SettingsTab = "cloud" | "security" | "updates";
+  type SmartView = "all" | "tasks" | "files" | "untagged";
+  type SortBy = "newest" | "oldest" | "title";
+  type ReaderFont = "serif" | "sans" | "mono";
+  type ReaderSize = "sm" | "md" | "lg";
 
   const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
   const UNFILED_FOLDER = "__unfiled__";
@@ -34,6 +39,24 @@
       : 0,
   );
 
+  let sortBy = $state<SortBy>(
+    typeof localStorage !== "undefined"
+      ? ((localStorage.getItem("rust-notes-sort") as SortBy) || "newest")
+      : "newest",
+  );
+
+  let readerFont = $state<ReaderFont>(
+    typeof localStorage !== "undefined"
+      ? ((localStorage.getItem("rust-notes-font") as ReaderFont) || "serif")
+      : "serif",
+  );
+
+  let readerSize = $state<ReaderSize>(
+    typeof localStorage !== "undefined"
+      ? ((localStorage.getItem("rust-notes-font-size") as ReaderSize) || "md")
+      : "md",
+  );
+
   let appInfo = $state<AppInfo | null>(null);
   let updateResult = $state<UpdateCheckResult | null>(null);
   let updateBannerDismissed = $state(false);
@@ -42,6 +65,8 @@
   let gateInitialNotice = $state("");
   let keyMismatchBanner = $state("");
   let focusMode = $state(false);
+  let showPalette = $state(false);
+  let showDisplayMenu = $state(false);
 
   let notes = $state<NoteSummary[]>([]);
   let trash = $state<NoteSummary[]>([]);
@@ -50,6 +75,7 @@
   let backlinks = $state<NoteSummary[]>([]);
 
   let sidebarTab = $state<SidebarTab>("notes");
+  let smartView = $state<SmartView>("all");
   let activeFolder = $state<string | null>(null);
   let activeTag = $state<string | null>(null);
   let searchQuery = $state("");
@@ -96,21 +122,42 @@
   });
 
   $effect(() => {
+    localStorage.setItem("rust-notes-sort", sortBy);
+  });
+
+  $effect(() => {
+    localStorage.setItem("rust-notes-font", readerFont);
+  });
+
+  $effect(() => {
+    localStorage.setItem("rust-notes-font-size", readerSize);
+  });
+
+  $effect(() => {
     init();
   });
 
   // Keyboard shortcuts (desktop)
   $effect(() => {
     function onKeydown(e: KeyboardEvent) {
-      if (e.key === "Escape" && showTemplateMenu) {
-        showTemplateMenu = false;
-        return;
+      if (e.key === "Escape") {
+        if (showDisplayMenu) {
+          showDisplayMenu = false;
+          return;
+        }
+        if (showTemplateMenu) {
+          showTemplateMenu = false;
+          return;
+        }
       }
       if (!status?.unlocked) return;
       const mod = e.ctrlKey || e.metaKey;
       if (!mod) return;
       const key = e.key.toLowerCase();
-      if (key === "n") {
+      if (key === "o" || (e.shiftKey && key === "p")) {
+        e.preventDefault();
+        showPalette = !showPalette;
+      } else if (key === "n") {
         e.preventDefault();
         void createNewNote();
       } else if (key === "s") {
@@ -118,7 +165,7 @@
         void flushSave();
       } else if (key === "k") {
         e.preventDefault();
-        document.getElementById("search-notes-input")?.focus();
+        showPalette = true;
       } else if (key === "p") {
         if (activeNote) {
           e.preventDefault();
@@ -133,13 +180,16 @@
     return () => window.removeEventListener("keydown", onKeydown);
   });
 
-  // Close template menu on outside click
+  // Close popover menus on outside click
   $effect(() => {
-    if (!showTemplateMenu) return;
+    if (!showTemplateMenu && !showDisplayMenu) return;
     function onDocClick(e: MouseEvent) {
       const target = e.target as HTMLElement | null;
-      if (!target?.closest(".new-note-group")) {
+      if (showTemplateMenu && !target?.closest(".new-note-group")) {
         showTemplateMenu = false;
+      }
+      if (showDisplayMenu && !target?.closest(".display-menu-wrap")) {
+        showDisplayMenu = false;
       }
     }
     window.addEventListener("click", onDocClick);
@@ -374,8 +424,21 @@
     return [...set].sort();
   });
 
+  let smartViewCounts = $derived.by(() => ({
+    tasks: notes.filter((n) => n.open_tasks > 0).length,
+    files: notes.filter((n) => n.has_attachments).length,
+    untagged: notes.filter((n) => n.tags.length === 0).length,
+  }));
+
   let filteredNotes = $derived.by(() => {
     let list = notes;
+    if (smartView === "tasks") {
+      list = list.filter((n) => n.open_tasks > 0);
+    } else if (smartView === "files") {
+      list = list.filter((n) => n.has_attachments);
+    } else if (smartView === "untagged") {
+      list = list.filter((n) => n.tags.length === 0);
+    }
     if (activeFolder === UNFILED_FOLDER) {
       list = list.filter((n) => !n.folder);
     } else if (activeFolder) {
@@ -384,7 +447,17 @@
     if (activeTag) {
       list = list.filter((n) => n.tags.includes(activeTag!));
     }
-    return list;
+    const sorted = [...list];
+    if (sortBy === "oldest") {
+      sorted.sort((a, b) => a.updated_at.localeCompare(b.updated_at));
+    } else if (sortBy === "title") {
+      sorted.sort((a, b) =>
+        (a.title || "Untitled note").localeCompare(b.title || "Untitled note"),
+      );
+    } else {
+      sorted.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    }
+    return sorted;
   });
 
   let pinnedNotes = $derived(filteredNotes.filter((n) => n.pinned));
@@ -1015,18 +1088,82 @@
         </div>
 
         {#if sidebarTab === "notes"}
-          <div class="search-wrap">
-            <span class="search-icon">
-              <Icon name="search" size={14} />
-            </span>
-            <input
-              id="search-notes-input"
-              class="input search-input"
-              type="search"
-              placeholder="Search notes (Ctrl+K)…"
-              bind:value={searchQuery}
-              oninput={onSearchInput}
-            />
+          <div class="search-sort-row">
+            <div class="search-wrap" style="flex:1;min-width:0;">
+              <span class="search-icon">
+                <Icon name="search" size={14} />
+              </span>
+              <input
+                id="search-notes-input"
+                class="input search-input"
+                type="search"
+                placeholder="Search… (Ctrl+K jumps)"
+                bind:value={searchQuery}
+                oninput={onSearchInput}
+              />
+            </div>
+            <select
+              class="select sort-select"
+              aria-label="Sort notes"
+              title="Sort notes"
+              bind:value={sortBy}
+            >
+              <option value="newest">Newest</option>
+              <option value="oldest">Oldest</option>
+              <option value="title">A → Z</option>
+            </select>
+          </div>
+
+          <div class="tag-strip" aria-label="Smart views">
+            <button
+              type="button"
+              class={["smart-chip", { active: smartView === "all" }]}
+              onclick={() => (smartView = "all")}
+            >
+              All
+            </button>
+            {#if smartViewCounts.tasks > 0 || smartView === "tasks"}
+              <button
+                type="button"
+                class={["smart-chip", { active: smartView === "tasks" }]}
+                onclick={() => (smartView = smartView === "tasks" ? "all" : "tasks")}
+              >
+                <Icon name="check-square" size={11} />
+                Tasks <span class="tab-num">{smartViewCounts.tasks}</span>
+              </button>
+            {/if}
+            {#if smartViewCounts.files > 0 || smartView === "files"}
+              <button
+                type="button"
+                class={["smart-chip", { active: smartView === "files" }]}
+                onclick={() => (smartView = smartView === "files" ? "all" : "files")}
+              >
+                <Icon name="paperclip" size={11} />
+                Files <span class="tab-num">{smartViewCounts.files}</span>
+              </button>
+            {/if}
+            {#if smartViewCounts.untagged > 0 || smartView === "untagged"}
+              <button
+                type="button"
+                class={["smart-chip", { active: smartView === "untagged" }]}
+                onclick={() => (smartView = smartView === "untagged" ? "all" : "untagged")}
+              >
+                Untagged <span class="tab-num">{smartViewCounts.untagged}</span>
+              </button>
+            {/if}
+            {#if smartView !== "all" || activeFolder || activeTag}
+              <button
+                type="button"
+                class="clear-filter-chip"
+                onclick={() => {
+                  smartView = "all";
+                  activeFolder = null;
+                  activeTag = null;
+                }}
+              >
+                Clear
+              </button>
+            {/if}
           </div>
 
           {#if allFolders.length > 0}
@@ -1080,18 +1217,6 @@
                   #{tag}
                 </button>
               {/each}
-              {#if activeFolder || activeTag}
-                <button
-                  type="button"
-                  class="clear-filter-chip"
-                  onclick={() => {
-                    activeFolder = null;
-                    activeTag = null;
-                  }}
-                >
-                  Clear
-                </button>
-              {/if}
             </div>
           {/if}
         {/if}
@@ -1378,6 +1503,70 @@
           </div>
 
           <div class="toolbar-group">
+            <div class="display-menu-wrap">
+              <button
+                type="button"
+                class={["btn", showDisplayMenu ? "btn-active-tint" : "btn-ghost"]}
+                title="Reading font & size"
+                aria-label="Typography settings"
+                aria-expanded={showDisplayMenu}
+                onclick={() => (showDisplayMenu = !showDisplayMenu)}
+              >
+                <span class="aa-glyph">Aa</span>
+              </button>
+              {#if showDisplayMenu}
+                <div class="display-popover" role="dialog" aria-label="Typography">
+                  <div class="display-label">Font</div>
+                  <div class="segmented" style="width:100%;">
+                    <button
+                      type="button"
+                      class={{ active: readerFont === "serif" }}
+                      onclick={() => (readerFont = "serif")}
+                    >
+                      Serif
+                    </button>
+                    <button
+                      type="button"
+                      class={{ active: readerFont === "sans" }}
+                      onclick={() => (readerFont = "sans")}
+                    >
+                      Sans
+                    </button>
+                    <button
+                      type="button"
+                      class={{ active: readerFont === "mono" }}
+                      onclick={() => (readerFont = "mono")}
+                    >
+                      Mono
+                    </button>
+                  </div>
+                  <div class="display-label" style="margin-top:8px;">Size</div>
+                  <div class="segmented" style="width:100%;">
+                    <button
+                      type="button"
+                      class={{ active: readerSize === "sm" }}
+                      onclick={() => (readerSize = "sm")}
+                    >
+                      Small
+                    </button>
+                    <button
+                      type="button"
+                      class={{ active: readerSize === "md" }}
+                      onclick={() => (readerSize = "md")}
+                    >
+                      Normal
+                    </button>
+                    <button
+                      type="button"
+                      class={{ active: readerSize === "lg" }}
+                      onclick={() => (readerSize = "lg")}
+                    >
+                      Large
+                    </button>
+                  </div>
+                </div>
+              {/if}
+            </div>
             <button
               type="button"
               class={["btn", activeNote.pinned ? "btn-active-tint" : "btn-ghost"]}
@@ -1520,7 +1709,7 @@
             <textarea
               id="note-body-textarea"
               bind:this={textareaEl}
-              class="markdown-textarea"
+              class={["markdown-textarea", `size-${readerSize}`]}
               placeholder="Start writing in Markdown… Use [[Title]] to link notes or - [ ] for checklists."
               bind:value={draftBody}
               oninput={scheduleSave}
@@ -1528,7 +1717,7 @@
           {/if}
 
           {#if editorMode === "preview" || editorMode === "split"}
-            <article class="markdown-preview" bind:this={previewEl}>
+            <article class={["markdown-preview", `font-${readerFont}`, `size-${readerSize}`]} bind:this={previewEl}>
               {#if draftBody.trim()}
                 {@html renderedHtml}
               {:else}
@@ -1625,6 +1814,20 @@
         autoLockMinutes = mins;
         showToast("Settings saved.");
       }}
+    />
+  {/if}
+
+  {#if showPalette}
+    <CommandPalette
+      {notes}
+      onClose={() => (showPalette = false)}
+      onOpenNote={(id) => void openNote(id)}
+      onNewNote={(tpl) => void createNewNote(tpl)}
+      onSync={() => void handleSync()}
+      onToggleTheme={toggleTheme}
+      onToggleFocus={() => (focusMode = !focusMode)}
+      onOpenSettings={(tab) => openSettings(tab)}
+      onLock={() => void handleLock(false)}
     />
   {/if}
 

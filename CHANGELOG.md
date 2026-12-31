@@ -6,6 +6,15 @@ All notable changes to **Rust Notes** follow [Semantic Versioning](https://semve
 - **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
 - **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
 
+## v1.1.0 — 2026-12-31
+
+### Added
+- **Public Repository & Zero-Config Updates**: `Yogesh9502/rust-notes` is now public, so `.exe` and `.apk` check GitHub Releases automatically with no token needed.
+- **Command Palette / Quick Switcher** (`Ctrl+K` / `Ctrl+O` / `Ctrl+Shift+P`): Instantly jump to any note, create from templates, sync, toggle theme/Focus Mode, or open Settings/Updates.
+- **Smart Views & Sort Order**: Filter by **Open Tasks**, **Has Files**, or **Untagged** (with live counts) and sort by `Newest`, `Oldest`, or `A → Z`.
+- **Reader Font & Size Switcher (`Aa`)**: Choose `Serif` / `Sans` / `Mono` and `Small` / `Normal` / `Large`, saved per device.
+- **Simplified README**: Short, highlights-only overview.
+
 ## v1.0.0 — 2026-12-31
 
 First stable cross-platform release for **Windows** (`.exe` / `.msi`) and **Android** (`.apk`).
