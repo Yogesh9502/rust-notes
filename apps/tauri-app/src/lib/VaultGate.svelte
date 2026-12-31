@@ -1,4 +1,5 @@
 <script lang="ts">
+  import jsQR from "jsqr";
   import { api } from "./api";
   import Icon from "./Icon.svelte";
   import PasswordInput from "./PasswordInput.svelte";
@@ -48,7 +49,9 @@
   let pairingCode = $state("");
   let pairingPin = $state("");
   let pairingBusy = $state(false);
+  let qrScanning = $state(false);
   let pairingFileEl = $state<HTMLInputElement | undefined>(undefined);
+  let qrInputEl = $state<HTMLInputElement | undefined>(undefined);
 
   $effect(() => {
     if (!modeInitialized) {
@@ -95,6 +98,49 @@
     input.value = "";
     if (!file) return;
     pairingCode = (await file.text()).trim();
+  }
+
+  async function onQrImagePicked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    qrScanning = true;
+    error = "";
+    try {
+      const url = URL.createObjectURL(file);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("Could not read selected image."));
+        el.src = url;
+      });
+      URL.revokeObjectURL(url);
+
+      const maxDim = 1400;
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) throw new Error("Canvas unavailable.");
+      ctx.drawImage(img, 0, 0, w, h);
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const decoded = jsQR(imgData.data, w, h, { inversionAttempts: "attemptBoth" });
+      if (!decoded || !decoded.data.trim().startsWith("RNP1:")) {
+        throw new Error(
+          "No Rust Notes QR code found. Try moving closer to the screen with less glare, or paste the RNP1: code.",
+        );
+      }
+      pairingCode = decoded.data.trim();
+      notice = "QR code scanned! Enter your pairing PIN and tap Decrypt & Auto-fill.";
+    } catch (err) {
+      error = String(err);
+    } finally {
+      qrScanning = false;
+    }
   }
 
   async function applyPairingImport() {
@@ -348,16 +394,50 @@
           onclick={() => (showPairingImport = !showPairingImport)}
         >
           <Icon name="smartphone" size={14} />
-          {showPairingImport ? "Hide Device Link Import" : "Auto-fill from PC (Pairing Code / .rnlink)"}
+          {showPairingImport ? "Hide PC Link Import" : "Scan QR / Auto-fill from PC (Easiest)"}
         </button>
 
         {#if showPairingImport}
           <div class="meta-box" style="gap:9px;">
             <span style="font-size:12px;">
-              On your signed-in PC, open <strong>Settings → Cloud Sync → Link Another Device</strong> to generate a PIN-locked code or <code>.rnlink</code> file.
+              On your PC, open <strong>Settings → Cloud Sync → Link another device</strong> to show a PIN-locked QR code (or save a <code>.rnlink</code> file).
             </span>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button
+                type="button"
+                class="btn btn-primary"
+                style="flex:1;"
+                disabled={qrScanning}
+                onclick={() => qrInputEl?.click()}
+              >
+                <Icon name={qrScanning ? "sync" : "smartphone"} size={14} className={qrScanning ? "spin" : ""} />
+                {qrScanning ? "Reading QR…" : "Scan QR Photo / Screenshot"}
+              </button>
+              <button
+                type="button"
+                class="btn btn-secondary"
+                onclick={() => pairingFileEl?.click()}
+              >
+                Load .rnlink
+              </button>
+              <input
+                bind:this={qrInputEl}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                style="display:none;"
+                onchange={onQrImagePicked}
+              />
+              <input
+                bind:this={pairingFileEl}
+                type="file"
+                accept=".rnlink,.txt"
+                style="display:none;"
+                onchange={onPairingFilePicked}
+              />
+            </div>
             <div class="field">
-              <label for="pair-code-input">Pairing code (starts with RNP1:)</label>
+              <label for="pair-code-input">Or paste pairing code (RNP1:...)</label>
               <textarea
                 id="pair-code-input"
                 class="input mono"
@@ -369,25 +449,9 @@
                 bind:value={pairingCode}
               ></textarea>
             </div>
-            <div style="display:flex;gap:8px;align-items:flex-end;">
-              <div class="field" style="flex:1;">
-                <label for="pair-pin-input">Pairing PIN (6+ chars)</label>
-                <PasswordInput id="pair-pin-input" placeholder="Temporary PIN" bind:value={pairingPin} />
-              </div>
-              <button
-                type="button"
-                class="btn btn-secondary"
-                onclick={() => pairingFileEl?.click()}
-              >
-                Load File
-              </button>
-              <input
-                bind:this={pairingFileEl}
-                type="file"
-                accept=".rnlink,.txt"
-                style="display:none;"
-                onchange={onPairingFilePicked}
-              />
+            <div class="field">
+              <label for="pair-pin-input">Pairing PIN (6+ chars)</label>
+              <PasswordInput id="pair-pin-input" placeholder="Temporary PIN from PC" bind:value={pairingPin} />
             </div>
             <button
               type="button"

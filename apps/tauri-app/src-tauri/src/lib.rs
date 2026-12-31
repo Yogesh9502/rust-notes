@@ -2,10 +2,11 @@ use std::{fs, path::PathBuf};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use notes_core::{
-    check_github_release, clone_vault_from_cloud, decode_pairing_code, encode_pairing_code,
-    mirror_vault, replace_vault_from_cloud, sync_vault, AttachmentMeta, CloudSync, Note,
-    NoteSummary, S3Config, S3Sync, SnapshotMeta, SyncReport, UpdateCheckResult, VaultAccount,
-    VaultSession, WebDavConfig, WebDavSync, DEFAULT_GITHUB_REPO,
+    check_github_release, clone_vault_from_cloud, decode_pairing_code, download_release_asset,
+    encode_pairing_code, is_allowed_github_url, mirror_vault, replace_vault_from_cloud,
+    sanitize_asset_filename, sync_vault, AttachmentMeta, CloudSync, Note, NoteSummary, S3Config,
+    S3Sync, SnapshotMeta, SyncReport, UpdateCheckResult, VaultAccount, VaultSession, WebDavConfig,
+    WebDavSync, DEFAULT_GITHUB_REPO,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -185,9 +186,9 @@ fn build_backend(settings: &CloudSettings, provider_override: Option<&str>) -> R
                 base_url: if settings.koofr.base_url.trim().is_empty() {
                     default_koofr_url()
                 } else {
-                    settings.koofr.base_url.clone()
+                    settings.koofr.base_url.trim().to_string()
                 },
-                username: settings.koofr.email.clone(),
+                username: settings.koofr.email.trim().to_string(),
                 password: Zeroizing::new(settings.koofr.app_password.trim().to_string()),
             })
             .map_err(err_str)?;
@@ -204,10 +205,10 @@ fn build_backend(settings: &CloudSettings, provider_override: Option<&str>) -> R
                 return Err("Please fill in all Backblaze B2 fields (endpoint, region, bucket, keyID, applicationKey).".into());
             }
             let backend = S3Sync::new(S3Config {
-                endpoint: b2.endpoint.clone(),
-                region: b2.region.clone(),
-                bucket: b2.bucket.clone(),
-                access_key_id: b2.key_id.clone(),
+                endpoint: b2.endpoint.trim().to_string(),
+                region: b2.region.trim().to_string(),
+                bucket: b2.bucket.trim().to_string(),
+                access_key_id: b2.key_id.trim().to_string(),
                 secret_access_key: Zeroizing::new(b2.application_key.trim().to_string()),
             })
             .map_err(err_str)?;
@@ -293,6 +294,131 @@ async fn check_for_updates(
     .await)
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DownloadResultDto {
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[tauri::command]
+async fn download_update(
+    app: tauri::AppHandle,
+    url: String,
+    asset_name: String,
+) -> Result<DownloadResultDto, String> {
+    let safe_name = sanitize_asset_filename(&asset_name)
+        .ok_or_else(|| "Unsupported installer filename.".to_string())?;
+    let download_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().app_cache_dir())
+        .map_err(err_str)?;
+    let dest = download_dir.join(&safe_name);
+    let size_bytes = download_release_asset(&url, DEFAULT_GITHUB_REPO, &dest, APP_VERSION).await?;
+    Ok(DownloadResultDto {
+        path: dest.display().to_string(),
+        size_bytes,
+    })
+}
+
+#[tauri::command]
+async fn launch_downloaded_update(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let target = PathBuf::from(path.trim());
+    if !target.exists() {
+        return Err("Downloaded installer file was not found.".into());
+    }
+    let allowed_dir = app
+        .path()
+        .download_dir()
+        .or_else(|_| app.path().app_cache_dir())
+        .map_err(err_str)?;
+    if !target.starts_with(&allowed_dir) {
+        return Err("Refusing to launch file outside Downloads directory.".into());
+    }
+    let ext = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    #[cfg(target_os = "windows")]
+    {
+        if ext == "msi" {
+            std::process::Command::new("msiexec")
+                .args(["/i", target.to_string_lossy().as_ref()])
+                .spawn()
+                .map_err(err_str)?;
+        } else if ext == "exe" {
+            std::process::Command::new(&target)
+                .spawn()
+                .map_err(err_str)?;
+        } else {
+            return Err("Unsupported installer format.".into());
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = ext;
+        #[cfg(target_os = "macos")]
+        {
+            std::process::Command::new("open")
+                .arg(&target)
+                .spawn()
+                .map_err(err_str)?;
+            return Ok(());
+        }
+        #[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&target)
+                .spawn()
+                .map_err(err_str)?;
+            return Ok(());
+        }
+        #[cfg(target_os = "android")]
+        {
+            Err("APK saved — open it from your Downloads app to install.".into())
+        }
+    }
+}
+
+#[tauri::command]
+async fn open_release_url(url: String) -> Result<(), String> {
+    if !is_allowed_github_url(&url, DEFAULT_GITHUB_REPO) {
+        return Err("Only official GitHub release links can be opened.".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", url.trim()])
+            .spawn()
+            .map_err(err_str)?;
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(url.trim())
+            .spawn()
+            .map_err(err_str)?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "android"), not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(url.trim())
+            .spawn()
+            .map_err(err_str)?;
+        return Ok(());
+    }
+    #[cfg(target_os = "android")]
+    {
+        Err("Tap Copy Link and open in Chrome to download on Android.".into())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairingPayloadDto {
     pub account_label: String,
@@ -307,10 +433,17 @@ async fn export_pairing_code(
     settings: Option<CloudSettings>,
 ) -> Result<String, String> {
     let meta = VaultAccount::read_meta(&state.vault_dir).map_err(err_str)?;
-    let cfg = match settings {
+    let mut cfg = match settings {
         Some(s) => s,
         None => load_settings(&state.settings_path)?,
     };
+    // Keep pairing code compact for crisp, fast-scanning QR codes by omitting unused provider fields.
+    cfg.github_update_token.clear();
+    if cfg.active_provider == "koofr" {
+        cfg.b2 = B2Settings::default();
+    } else if cfg.active_provider == "b2" {
+        cfg.koofr = KoofrSettings::default();
+    }
     let payload = PairingPayloadDto {
         account_label: meta.account_label,
         has_user_salt: meta.has_user_salt,
@@ -729,6 +862,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info,
             check_for_updates,
+            download_update,
+            launch_downloaded_update,
+            open_release_url,
             export_pairing_code,
             import_pairing_code,
             vault_status,

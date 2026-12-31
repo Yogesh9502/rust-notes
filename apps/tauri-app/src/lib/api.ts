@@ -27,6 +27,14 @@ export const api = {
   importPairingCode: (code: string, pin: string) =>
     invoke<PairingPayload>("import_pairing_code", { code, pin }),
 
+  downloadUpdate: (url: string, assetName: string) =>
+    invoke<{ path: string; size_bytes: number }>("download_update", { url, assetName }),
+
+  launchDownloadedUpdate: (path: string) =>
+    invoke<void>("launch_downloaded_update", { path }),
+
+  openReleaseUrl: (url: string) => invoke<void>("open_release_url", { url }),
+
   vaultStatus: () => invoke<VaultStatus>("vault_status"),
 
   createVault: (accountLabel: string, passphrase: string, userSalt?: string) =>

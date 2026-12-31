@@ -6,6 +6,15 @@ All notable changes to **Rust Notes** follow [Semantic Versioning](https://semve
 - **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
 - **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
 
+## v1.3.0 — 2026-12-31
+
+### Fixed
+- **In-App Desktop Update Downloader**: Fixed downloading `.exe` / `.msi` updates inside Windows WebView2 (which previously ignored `<a target="_blank">`). Updates now download natively in Rust directly to your `Downloads` folder with a one-click **Run Installer** button, plus native **Open Releases** and **Copy Link** buttons.
+- **Auto-Trim Cloud Inputs**: Stray spaces/newlines pasted into Koofr or Backblaze B2 fields are now trimmed automatically.
+
+### Added
+- **QR Code Device Pairing (Zero Typing on Android)**: PC generates a compact, PIN-encrypted **QR code** under `Settings → Cloud Sync → Link another device` (omits unused provider fields for faster scanning). Android decodes a camera photo or screenshot **100% offline** via **Scan QR Photo / Screenshot** — no Koofr/B2 typing, no central server, and no changes to your cloud storage!
+
 ## v1.2.0 — 2026-12-31
 
 ### Added

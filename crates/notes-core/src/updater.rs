@@ -282,6 +282,70 @@ pub async fn check_github_release(
     }
 }
 
+/// Validates that a URL points strictly to the configured GitHub repository releases.
+pub fn is_allowed_github_url(url: &str, repo: &str) -> bool {
+    let trimmed = url.trim();
+    let base = format!("https://github.com/{repo}/");
+    trimmed.starts_with(&base)
+}
+
+/// Keeps only a safe single-segment filename for downloaded installers.
+pub fn sanitize_asset_filename(name: &str) -> Option<String> {
+    let base = std::path::Path::new(name.trim()).file_name()?.to_str()?;
+    let lower = base.to_ascii_lowercase();
+    let allowed_ext = lower.ends_with(".exe") || lower.ends_with(".msi") || lower.ends_with(".apk");
+    let safe_chars = base
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !allowed_ext || !safe_chars || base.is_empty() {
+        return None;
+    }
+    Some(base.to_string())
+}
+
+/// Downloads a GitHub release installer directly to `dest_path` (follows redirects to GitHub CDN).
+pub async fn download_release_asset(
+    url: &str,
+    repo: &str,
+    dest_path: &std::path::Path,
+    current_version: &str,
+) -> std::result::Result<u64, String> {
+    if !is_allowed_github_url(url, repo) {
+        return Err("Refusing to download from an unexpected URL.".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(180))
+        .build()
+        .map_err(|e| format!("Failed to initialize downloader: {e}"))?;
+
+    let resp = client
+        .get(url.trim())
+        .header("User-Agent", format!("rust-notes/{current_version}"))
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Download failed (HTTP {}).", resp.status().as_u16()));
+    }
+
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed reading installer bytes: {e}"))?;
+    if bytes.is_empty() {
+        return Err("Downloaded file was empty.".into());
+    }
+
+    if let Some(parent) = dest_path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("Could not create download directory: {e}"))?;
+    }
+    std::fs::write(dest_path, &bytes)
+        .map_err(|e| format!("Could not save installer: {e}"))?;
+    Ok(bytes.len() as u64)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -331,5 +395,27 @@ mod tests {
             Some("rust-notes-arm64.apk")
         );
         assert!(pick_platform_asset(&assets, "linux").is_none());
+    }
+
+    #[test]
+    fn validates_download_urls_and_filenames() {
+        assert!(is_allowed_github_url(
+            "https://github.com/Yogesh9502/rust-notes/releases/download/v1.3.0/app.exe",
+            DEFAULT_GITHUB_REPO
+        ));
+        assert!(!is_allowed_github_url(
+            "https://evil.example/Yogesh9502/rust-notes/app.exe",
+            DEFAULT_GITHUB_REPO
+        ));
+        assert_eq!(
+            sanitize_asset_filename("Rust.Notes_1.3.0_x64-setup.exe").as_deref(),
+            Some("Rust.Notes_1.3.0_x64-setup.exe")
+        );
+        assert_eq!(
+            sanitize_asset_filename("app-universal-debug.apk").as_deref(),
+            Some("app-universal-debug.apk")
+        );
+        assert!(sanitize_asset_filename("../../evil.bat").is_none());
+        assert!(sanitize_asset_filename("script.ps1").is_none());
     }
 }

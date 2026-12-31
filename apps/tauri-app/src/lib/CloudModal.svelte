@@ -1,4 +1,5 @@
 <script lang="ts">
+  import QRCode from "qrcode";
   import { api } from "./api";
   import Icon from "./Icon.svelte";
   import PasswordInput from "./PasswordInput.svelte";
@@ -51,6 +52,9 @@
   let saving = $state(false);
   let mirroring = $state(false);
   let checkingUpdate = $state(false);
+  let downloadingUpdate = $state(false);
+  let downloadedPath = $state("");
+  let downloadedSize = $state(0);
   let error = $state("");
   let copied = $state(false);
 
@@ -67,6 +71,7 @@
   let pairPin = $state("");
   let pairBusy = $state(false);
   let generatedCode = $state("");
+  let pairQrDataUrl = $state("");
   let pairCopied = $state(false);
 
   $effect(() => {
@@ -209,13 +214,72 @@
     pairBusy = true;
     error = "";
     try {
-      generatedCode = await api.exportPairingCode(pairPin, settings);
-      onToast("Encrypted pairing code ready!");
+      const code = await api.exportPairingCode(pairPin, settings);
+      generatedCode = code;
+      pairQrDataUrl = await QRCode.toDataURL(code, {
+        errorCorrectionLevel: "M",
+        margin: 2,
+        width: 260,
+        color: {
+          dark: "#1b1a17",
+          light: "#ffffff",
+        },
+      });
+      onToast("Encrypted QR code & pairing link ready!");
     } catch (err) {
       error = String(err);
     } finally {
       pairBusy = false;
     }
+  }
+
+  async function downloadInstaller() {
+    if (!updateResult?.download_url || !updateResult?.asset_name) return;
+    downloadingUpdate = true;
+    error = "";
+    try {
+      const res = await api.downloadUpdate(
+        updateResult.download_url,
+        updateResult.asset_name,
+      );
+      downloadedPath = res.path;
+      downloadedSize = res.size_bytes;
+      onToast(`Saved ${updateResult.asset_name} to Downloads.`);
+    } catch (err) {
+      error = String(err);
+    } finally {
+      downloadingUpdate = false;
+    }
+  }
+
+  async function launchInstaller() {
+    if (!downloadedPath) return;
+    error = "";
+    try {
+      await api.launchDownloadedUpdate(downloadedPath);
+      onToast("Launching installer…");
+    } catch (err) {
+      error = String(err);
+    }
+  }
+
+  async function openReleases(url: string) {
+    error = "";
+    try {
+      await api.openReleaseUrl(url);
+    } catch {
+      await navigator.clipboard.writeText(url);
+      onToast("Link copied — paste in your browser.");
+    }
+  }
+
+  async function copyUrl(url: string) {
+    await navigator.clipboard.writeText(url);
+    onToast("Download link copied.");
+  }
+
+  function formatMb(bytes: number): string {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
   async function copyPairing() {
@@ -469,6 +533,14 @@
                   </button>
                 </div>
                 {#if generatedCode}
+                  {#if pairQrDataUrl}
+                    <div class="qr-frame">
+                      <img src={pairQrDataUrl} alt="Encrypted pairing QR code" width="220" height="220" />
+                      <span class="qr-caption">
+                        On Android: <strong>Cloud Login → Scan QR from PC</strong>, then enter your PIN
+                      </span>
+                    </div>
+                  {/if}
                   <textarea
                     class="input mono"
                     rows="2"
@@ -639,29 +711,52 @@
                 <pre class="release-notes-box">{updateResult.release_notes}</pre>
               {/if}
               <div class="update-result-actions">
-                {#if updateResult.download_url}
-                  <a
+                {#if updateResult.download_url && updateResult.asset_name}
+                  <button
+                    type="button"
                     class="btn btn-primary"
-                    href={updateResult.download_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    disabled={downloadingUpdate}
+                    onclick={downloadInstaller}
                   >
-                    <Icon name="download" size={14} />
-                    Download {updateResult.asset_name ?? "Installer"}
-                  </a>
+                    <Icon name={downloadingUpdate ? "sync" : "download"} size={14} className={downloadingUpdate ? "spin" : ""} />
+                    {downloadingUpdate ? "Downloading…" : `Download ${updateResult.asset_name}`}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    title="Copy direct download URL"
+                    onclick={() => copyUrl(updateResult.download_url!)}
+                  >
+                    <Icon name="copy" size={14} />
+                    Copy Link
+                  </button>
                 {/if}
                 {#if updateResult.release_url}
-                  <a
+                  <button
+                    type="button"
                     class="btn btn-secondary"
-                    href={updateResult.release_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    onclick={() => openReleases(updateResult.release_url!)}
                   >
                     <Icon name="external-link" size={14} />
                     Open Releases
-                  </a>
+                  </button>
                 {/if}
               </div>
+              {#if downloadedPath}
+                <div class="downloaded-box">
+                  <div class="downloaded-meta">
+                    <Icon name="check" size={14} />
+                    <span>Saved ({formatMb(downloadedSize)}): <code class="mono">{downloadedPath}</code></span>
+                  </div>
+                  {#if appInfo?.platform !== "android"}
+                    <button type="button" class="btn btn-primary" onclick={launchInstaller}>
+                      Run Installer
+                    </button>
+                  {:else}
+                    <span class="rotate-tip">Open your Android <strong>Downloads</strong> app to install the APK.</span>
+                  {/if}
+                </div>
+              {/if}
             </div>
           {/if}
         {/if}

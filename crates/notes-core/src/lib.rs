@@ -34,8 +34,8 @@ pub use crate::{
         RemoteObject, S3Config, S3Sync, SyncReport, WebDavConfig, WebDavSync,
     },
     updater::{
-        check_github_release, is_newer_version, SemVer, UpdateCheckResult, UpdateStatus,
-        DEFAULT_GITHUB_REPO,
+        check_github_release, download_release_asset, is_allowed_github_url, is_newer_version,
+        sanitize_asset_filename, SemVer, UpdateCheckResult, UpdateStatus, DEFAULT_GITHUB_REPO,
     },
     vault::{VaultAccount, VaultMeta},
 };
