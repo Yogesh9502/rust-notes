@@ -12,9 +12,9 @@ Get the latest **`.exe` / `.msi`** (Windows) or **`.apk`** (Android) from [GitHu
 
 - **Zero-Knowledge Encryption** — Notes, folders, and attachments (up to 5 MB) are encrypted on your device with **Argon2id + AES-256-GCM** + optional secret salt. Cloud providers never see your text.
 - **100% Free Cloud Sync** — Works with **Koofr WebDAV** (10 GB free) and **Backblaze B2 S3** (10 GB free), no credit card needed. Mirror to both clouds in one click.
-- **Cross-Device Sync & Re-sync** — Changed your passphrase on PC? Open **Re-sync** on Android's lock screen to safely update your phone.
+- **Cross-Device Sync & One-Tap Pairing** — Link your phone using a PIN-encrypted **Pairing Code / `.rnlink`** (no re-typing cloud passwords). Changed your passphrase on PC? Open **Re-sync** on Android's lock screen.
 - **Smart Organization** — Folders, `#tags`, Pinned notes, Trash & Restore, Sort (`Newest` / `Oldest` / `A → Z`), and Smart Views (`Tasks` / `Files` / `Untagged`).
-- **Fast Writing Tools** — Markdown Edit/Split/Read, `[[Wiki Links]]` + backlinks, Starter Templates, clickable checklists with progress bar, **Focus Mode** (`Ctrl+\`), **Command Palette** (`Ctrl+K` / `Ctrl+O`), `Aa` font & size switcher, and Print/PDF (`Ctrl+P`).
+- **Fast Writing Tools** — Markdown Edit/Split/Read, `[[Wiki Links]]` + backlinks, Starter Templates, clickable checklists with progress bar, **Version History** (encrypted undo snapshots), **Duplicate Note**, **Focus Mode** (`Ctrl+\`), **Command Palette** (`Ctrl+K` / `Ctrl+O`), `Aa` font & size switcher, and Export (`.md` / `.html` / PDF).
 
 ## Quick Shortcuts (Desktop)
 

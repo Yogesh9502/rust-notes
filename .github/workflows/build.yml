@@ -144,7 +144,10 @@ jobs:
           EOF
             npm run tauri -- android build --apk --target aarch64
           else
-            echo "No release keystore secrets configured — building debug ARM64 APK."
+            echo "No release keystore secrets configured — building compact debug ARM64 APK."
+            CARGO_PROFILE_DEV_OPT_LEVEL=s \
+            CARGO_PROFILE_DEV_DEBUG=0 \
+            CARGO_PROFILE_DEV_STRIP=symbols \
             npm run tauri -- android build --apk --debug --target aarch64
           fi
       - name: Upload Android APK artifact

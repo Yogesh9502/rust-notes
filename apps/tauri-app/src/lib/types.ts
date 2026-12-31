@@ -47,6 +47,21 @@ export interface NoteSummary {
   has_attachments: boolean;
 }
 
+export interface SnapshotMeta {
+  id: string;
+  note_id: string;
+  saved_at: string;
+  title: string;
+  word_count: number;
+  content_hash: string;
+}
+
+export interface PairingPayload {
+  account_label: string;
+  has_user_salt: boolean;
+  settings: CloudSettings;
+}
+
 export interface KoofrSettings {
   base_url: string;
   email: string;

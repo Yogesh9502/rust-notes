@@ -2309,3 +2309,117 @@ kbd {
   font-size: 13px;
   color: var(--ink-muted);
 }
+
+/* v1.2.0 — Pairing UI & Encrypted Version History Modal */
+.pairing-intro {
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--ink-secondary);
+  background: var(--bg-subtle);
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+}
+
+.pairing-toggle-btn {
+  width: 100%;
+}
+
+.history-modal {
+  max-width: 660px;
+}
+
+.history-layout {
+  display: grid;
+  grid-template-columns: 196px 1fr;
+  gap: 12px;
+  min-height: 280px;
+  max-height: 55vh;
+}
+
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  padding-right: 4px;
+  border-right: 1px solid var(--border);
+}
+
+.history-item {
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--ink-secondary);
+  transition: background 120ms ease;
+}
+
+.history-item:hover {
+  background: var(--bg-hover);
+}
+
+.history-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.history-stamp {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.history-meta {
+  font-size: 11px;
+  opacity: 0.78;
+}
+
+.history-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+.history-preview-title {
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--ink-primary);
+}
+
+.history-preview-body {
+  margin: 0;
+  padding: 11px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--ink-primary);
+  flex: 1;
+}
+
+@media (max-width: 780px) {
+  .desktop-only-btn {
+    display: none;
+  }
+
+  .history-layout {
+    grid-template-columns: 1fr;
+    max-height: 60vh;
+  }
+
+  .history-list {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    padding-right: 0;
+    padding-bottom: 8px;
+    max-height: 140px;
+  }
+}

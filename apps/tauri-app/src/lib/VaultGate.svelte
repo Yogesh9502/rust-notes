@@ -43,6 +43,13 @@
   let error = $state("");
   let notice = $state("");
 
+  // Optional one-tap device pairing import (auto-fills Koofr/B2 settings from PC)
+  let showPairingImport = $state(false);
+  let pairingCode = $state("");
+  let pairingPin = $state("");
+  let pairingBusy = $state(false);
+  let pairingFileEl = $state<HTMLInputElement | undefined>(undefined);
+
   $effect(() => {
     if (!modeInitialized) {
       mode = initialMode ?? (status.exists ? "unlock" : "create");
@@ -80,6 +87,36 @@
     }
     passphrase = "";
     userSalt = "";
+  }
+
+  async function onPairingFilePicked(e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    pairingCode = (await file.text()).trim();
+  }
+
+  async function applyPairingImport() {
+    if (!pairingCode.trim() || pairingPin.trim().length < 6) {
+      error = "Paste your RNP1:... pairing code (or load a .rnlink file) and enter your 6+ char PIN.";
+      return;
+    }
+    pairingBusy = true;
+    error = "";
+    try {
+      const payload = await api.importPairingCode(pairingCode, pairingPin);
+      accountLabel = payload.account_label;
+      cloudSettings = payload.settings;
+      showPairingImport = false;
+      pairingCode = "";
+      pairingPin = "";
+      notice = `Cloud settings auto-filled (${payload.settings.active_provider === "koofr" ? "Koofr" : "Backblaze B2"}). Now enter your vault passphrase${payload.has_user_salt ? " + secret salt" : ""} to sign in.`;
+    } catch (err) {
+      error = String(err);
+    } finally {
+      pairingBusy = false;
+    }
   }
 
   async function handleSubmit(e: SubmitEvent) {
@@ -296,6 +333,70 @@
         {#if status.exists}
           <div class="alert alert-warn">
             Enter your <strong>latest cloud passphrase</strong> (and salt if enabled). Your local vault (key v{status.key_version}) is only replaced <strong>after</strong> the cloud verifies your new credentials.
+          </div>
+        {:else}
+          <div class="pairing-intro">
+            <span>
+              No central server — your own <strong>Koofr / B2</strong> stores the encrypted notes, so connect it once on this device.
+            </span>
+          </div>
+        {/if}
+
+        <button
+          type="button"
+          class="btn btn-secondary pairing-toggle-btn"
+          onclick={() => (showPairingImport = !showPairingImport)}
+        >
+          <Icon name="smartphone" size={14} />
+          {showPairingImport ? "Hide Device Link Import" : "Auto-fill from PC (Pairing Code / .rnlink)"}
+        </button>
+
+        {#if showPairingImport}
+          <div class="meta-box" style="gap:9px;">
+            <span style="font-size:12px;">
+              On your signed-in PC, open <strong>Settings → Cloud Sync → Link Another Device</strong> to generate a PIN-locked code or <code>.rnlink</code> file.
+            </span>
+            <div class="field">
+              <label for="pair-code-input">Pairing code (starts with RNP1:)</label>
+              <textarea
+                id="pair-code-input"
+                class="input mono"
+                rows="2"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                placeholder="RNP1:..."
+                bind:value={pairingCode}
+              ></textarea>
+            </div>
+            <div style="display:flex;gap:8px;align-items:flex-end;">
+              <div class="field" style="flex:1;">
+                <label for="pair-pin-input">Pairing PIN (6+ chars)</label>
+                <PasswordInput id="pair-pin-input" placeholder="Temporary PIN" bind:value={pairingPin} />
+              </div>
+              <button
+                type="button"
+                class="btn btn-secondary"
+                onclick={() => pairingFileEl?.click()}
+              >
+                Load File
+              </button>
+              <input
+                bind:this={pairingFileEl}
+                type="file"
+                accept=".rnlink,.txt"
+                style="display:none;"
+                onchange={onPairingFilePicked}
+              />
+            </div>
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={pairingBusy}
+              onclick={applyPairingImport}
+            >
+              {pairingBusy ? "Decrypting link…" : "Decrypt & Auto-fill Cloud Settings"}
+            </button>
           </div>
         {/if}
 

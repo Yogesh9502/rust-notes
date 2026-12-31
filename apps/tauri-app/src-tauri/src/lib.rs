@@ -2,9 +2,10 @@ use std::{fs, path::PathBuf};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use notes_core::{
-    check_github_release, clone_vault_from_cloud, mirror_vault, replace_vault_from_cloud,
-    sync_vault, AttachmentMeta, CloudSync, Note, NoteSummary, S3Config, S3Sync, SyncReport,
-    UpdateCheckResult, VaultAccount, VaultSession, WebDavConfig, WebDavSync, DEFAULT_GITHUB_REPO,
+    check_github_release, clone_vault_from_cloud, decode_pairing_code, encode_pairing_code,
+    mirror_vault, replace_vault_from_cloud, sync_vault, AttachmentMeta, CloudSync, Note,
+    NoteSummary, S3Config, S3Sync, SnapshotMeta, SyncReport, UpdateCheckResult, VaultAccount,
+    VaultSession, WebDavConfig, WebDavSync, DEFAULT_GITHUB_REPO,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{Manager, State};
@@ -292,6 +293,41 @@ async fn check_for_updates(
     .await)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairingPayloadDto {
+    pub account_label: String,
+    pub has_user_salt: bool,
+    pub settings: CloudSettings,
+}
+
+#[tauri::command]
+async fn export_pairing_code(
+    state: State<'_, AppState>,
+    pin: String,
+    settings: Option<CloudSettings>,
+) -> Result<String, String> {
+    let meta = VaultAccount::read_meta(&state.vault_dir).map_err(err_str)?;
+    let cfg = match settings {
+        Some(s) => s,
+        None => load_settings(&state.settings_path)?,
+    };
+    let payload = PairingPayloadDto {
+        account_label: meta.account_label,
+        has_user_salt: meta.has_user_salt,
+        settings: cfg,
+    };
+    let json = Zeroizing::new(serde_json::to_vec(&payload).map_err(err_str)?);
+    let pin_zero = Zeroizing::new(pin);
+    encode_pairing_code(&json, pin_zero.as_str()).map_err(err_str)
+}
+
+#[tauri::command]
+async fn import_pairing_code(code: String, pin: String) -> Result<PairingPayloadDto, String> {
+    let pin_zero = Zeroizing::new(pin);
+    let plain = Zeroizing::new(decode_pairing_code(&code, pin_zero.as_str()).map_err(err_str)?);
+    serde_json::from_slice(&plain).map_err(err_str)
+}
+
 #[tauri::command]
 async fn vault_status(state: State<'_, AppState>) -> Result<VaultStatusDto, String> {
     let unlocked = state.session.lock().await.is_some();
@@ -421,6 +457,51 @@ async fn create_note(
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().ok_or("Vault is locked.")?;
     session.create_note(title, body, tags).map_err(err_str)
+}
+
+#[tauri::command]
+async fn duplicate_note(state: State<'_, AppState>, id: String) -> Result<Note, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session.duplicate_note(uuid).map_err(err_str)
+}
+
+#[tauri::command]
+async fn list_note_history(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<SnapshotMeta>, String> {
+    let uuid = Uuid::parse_str(&id).map_err(err_str)?;
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session.list_note_history(uuid).map_err(err_str)
+}
+
+#[tauri::command]
+async fn load_note_snapshot(
+    state: State<'_, AppState>,
+    note_id: String,
+    snapshot_id: String,
+) -> Result<Note, String> {
+    let uuid = Uuid::parse_str(&note_id).map_err(err_str)?;
+    let guard = state.session.lock().await;
+    let session = guard.as_ref().ok_or("Vault is locked.")?;
+    session.load_note_snapshot(uuid, &snapshot_id).map_err(err_str)
+}
+
+#[tauri::command]
+async fn restore_note_snapshot(
+    state: State<'_, AppState>,
+    note_id: String,
+    snapshot_id: String,
+) -> Result<Note, String> {
+    let uuid = Uuid::parse_str(&note_id).map_err(err_str)?;
+    let mut guard = state.session.lock().await;
+    let session = guard.as_mut().ok_or("Vault is locked.")?;
+    session
+        .restore_note_snapshot(uuid, &snapshot_id)
+        .map_err(err_str)
 }
 
 #[tauri::command]
@@ -648,6 +729,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info,
             check_for_updates,
+            export_pairing_code,
+            import_pairing_code,
             vault_status,
             create_vault,
             unlock_vault,
@@ -658,6 +741,10 @@ pub fn run() {
             search_notes,
             get_note,
             create_note,
+            duplicate_note,
+            list_note_history,
+            load_note_snapshot,
+            restore_note_snapshot,
             update_note,
             set_note_pinned,
             set_note_folder,

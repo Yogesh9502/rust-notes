@@ -6,6 +6,8 @@ import type {
   CloudSettings,
   Note,
   NoteSummary,
+  PairingPayload,
+  SnapshotMeta,
   SyncReport,
   UpdateCheckResult,
   VaultStatus,
@@ -18,6 +20,12 @@ export const api = {
     invoke<UpdateCheckResult>("check_for_updates", {
       token: token?.trim() || null,
     }),
+
+  exportPairingCode: (pin: string, settings?: CloudSettings) =>
+    invoke<string>("export_pairing_code", { pin, settings: settings ?? null }),
+
+  importPairingCode: (code: string, pin: string) =>
+    invoke<PairingPayload>("import_pairing_code", { code, pin }),
 
   vaultStatus: () => invoke<VaultStatus>("vault_status"),
 
@@ -61,6 +69,16 @@ export const api = {
 
   createNote: (title: string, body: string, tags: string[]) =>
     invoke<Note>("create_note", { title, body, tags }),
+
+  duplicateNote: (id: string) => invoke<Note>("duplicate_note", { id }),
+
+  listNoteHistory: (id: string) => invoke<SnapshotMeta[]>("list_note_history", { id }),
+
+  loadNoteSnapshot: (noteId: string, snapshotId: string) =>
+    invoke<Note>("load_note_snapshot", { noteId, snapshotId }),
+
+  restoreNoteSnapshot: (noteId: string, snapshotId: string) =>
+    invoke<Note>("restore_note_snapshot", { noteId, snapshotId }),
 
   updateNote: (
     id: string,

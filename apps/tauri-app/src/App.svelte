@@ -4,6 +4,7 @@
   import { api } from "./lib/api";
   import CloudModal from "./lib/CloudModal.svelte";
   import CommandPalette from "./lib/CommandPalette.svelte";
+  import HistoryModal from "./lib/HistoryModal.svelte";
   import Icon from "./lib/Icon.svelte";
   import { NOTE_TEMPLATES, type NoteTemplate } from "./lib/templates";
   import VaultGate from "./lib/VaultGate.svelte";
@@ -67,6 +68,7 @@
   let focusMode = $state(false);
   let showPalette = $state(false);
   let showDisplayMenu = $state(false);
+  let showHistoryModal = $state(false);
 
   let notes = $state<NoteSummary[]>([]);
   let trash = $state<NoteSummary[]>([]);
@@ -923,6 +925,74 @@
     window.print();
   }
 
+  async function handleDuplicate() {
+    if (!activeNote) return;
+    await flushSave();
+    try {
+      const copy = await api.duplicateNote(activeNote.id);
+      activeNote = copy;
+      draftTitle = copy.title;
+      draftFolder = copy.folder ?? "";
+      draftTags = [...copy.tags];
+      tagInput = "";
+      draftBody = copy.body;
+      await refreshNotes();
+      showToast(`Duplicated as "${copy.title}".`);
+      scheduleAutoSync();
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  }
+
+  async function handleExportHtml() {
+    if (!activeNote) return;
+    await flushSave();
+    const safeTitle = escapeHtml(activeNote.title || "Untitled note");
+    const tagsHtml = draftTags
+      .map((t) => `<span class="tag">#${escapeHtml(t)}</span>`)
+      .join(" ");
+    const folderHtml = draftFolder.trim()
+      ? `<span class="folder">${escapeHtml(draftFolder.trim())}</span>`
+      : "";
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>${safeTitle}</title>
+<style>
+  body{font-family:Georgia,Charter,serif;line-height:1.72;color:#1b1a17;background:#fdfcf9;max-width:74ch;margin:40px auto;padding:0 24px}
+  h1{font-family:system-ui,-apple-system,sans-serif;font-size:2rem;letter-spacing:-0.025em;margin-bottom:8px}
+  .meta{font-family:system-ui,sans-serif;font-size:13px;color:#6c675c;margin-bottom:24px;display:flex;gap:8px;flex-wrap:wrap}
+  .tag,.folder{background:#ebe6dc;padding:2px 8px;border-radius:99px}
+  code{font-family:ui-monospace,monospace;font-size:0.88em;background:#ebe6dc;padding:2px 5px;border-radius:4px}
+  pre{background:#ebe6dc;padding:14px;border-radius:8px;overflow:auto}
+  pre code{background:transparent;padding:0}
+  blockquote{border-left:3px solid #2a594c;margin:1em 0;padding:2px 16px;color:#535047}
+  img{max-width:100%;border-radius:8px}
+  table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5cfc3;padding:7px 10px;text-align:left}
+</style>
+</head>
+<body>
+<h1>${safeTitle}</h1>
+<div class="meta">${folderHtml}${tagsHtml}</div>
+<article>${renderedHtml}</article>
+</body>
+</html>`;
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const safeName = (activeNote.title || "note")
+      .toLowerCase()
+      .replace(/[^a-z0-9-_]+/g, "-")
+      .replace(/^-|-$/g, "");
+    a.href = url;
+    a.download = `${safeName || activeNote.id}.html`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(`Exported ${a.download}`);
+  }
+
   async function handleSync() {
     await flushSave();
     syncing = true;
@@ -1579,13 +1649,43 @@
             </button>
             <button
               type="button"
+              class="btn btn-ghost"
+              onclick={async () => {
+                await flushSave();
+                showHistoryModal = true;
+              }}
+              title="Encrypted version history"
+              aria-label="Version history"
+            >
+              <Icon name="history" size={15} />
+              <span class="desktop-label">History</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost desktop-only-btn"
+              onclick={handleDuplicate}
+              title="Duplicate note"
+              aria-label="Duplicate note"
+            >
+              <Icon name="copy" size={15} />
+            </button>
+            <button
+              type="button"
               class="btn btn-ghost print-btn"
               onclick={handlePrint}
               title="Print or Save as PDF (Ctrl+P)"
               aria-label="Print note"
             >
               <Icon name="printer" size={15} />
-              <span class="desktop-label">Print</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost desktop-only-btn"
+              onclick={handleExportHtml}
+              title="Export standalone HTML"
+              aria-label="Export HTML"
+            >
+              <Icon name="file-code" size={15} />
             </button>
             <button
               type="button"
@@ -1595,7 +1695,7 @@
               aria-label="Export Markdown"
             >
               <Icon name="download" size={15} />
-              <span class="desktop-label">Export</span>
+              <span class="desktop-label">.md</span>
             </button>
             <button
               type="button"
@@ -1828,6 +1928,24 @@
       onToggleFocus={() => (focusMode = !focusMode)}
       onOpenSettings={(tab) => openSettings(tab)}
       onLock={() => void handleLock(false)}
+    />
+  {/if}
+
+  {#if showHistoryModal && activeNote}
+    <HistoryModal
+      noteId={activeNote.id}
+      noteTitle={activeNote.title}
+      onClose={() => (showHistoryModal = false)}
+      onToast={showToast}
+      onRestored={(restored) => {
+        activeNote = restored;
+        draftTitle = restored.title;
+        draftFolder = restored.folder ?? "";
+        draftTags = [...restored.tags];
+        draftBody = restored.body;
+        void refreshNotes();
+        scheduleAutoSync();
+      }}
     />
   {/if}
 

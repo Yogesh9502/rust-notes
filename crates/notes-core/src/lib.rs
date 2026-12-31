@@ -6,8 +6,10 @@
 pub mod attachments;
 pub mod crypto;
 pub mod error;
+pub mod history;
 pub mod index;
 pub mod model;
+pub mod pairing;
 pub mod store;
 pub mod sync;
 pub mod updater;
@@ -22,8 +24,10 @@ pub use crate::{
     attachments::{AttachmentMeta, AttachmentStore, MAX_ATTACHMENT_BYTES},
     crypto::KdfParams,
     error::{NotesError, Result},
+    history::{HistoryStore, SnapshotMeta, MAX_SNAPSHOTS_PER_NOTE},
     index::SearchIndex,
     model::{normalize_folder, normalize_tags, Note, NoteSummary},
+    pairing::{decode_pairing_code, encode_pairing_code, PAIRING_PREFIX},
     store::NoteStore,
     sync::{
         clone_vault_from_cloud, mirror_vault, replace_vault_from_cloud, sync_vault, CloudSync,
@@ -37,11 +41,12 @@ pub use crate::{
 };
 
 /// High-level unlocked session combining an account vault, encrypted store,
-/// encrypted attachment store, and ephemeral in-memory FTS5 search index.
+/// encrypted attachment store, encrypted local history, and ephemeral in-memory FTS5 index.
 pub struct VaultSession {
     pub(crate) account: VaultAccount,
     pub(crate) store: NoteStore,
     pub(crate) attachments: AttachmentStore,
+    pub(crate) history: HistoryStore,
     pub(crate) index: SearchIndex,
 }
 
@@ -56,11 +61,13 @@ impl VaultSession {
         let account = VaultAccount::create(&vault_dir, account_label, passphrase, user_salt)?;
         let store = NoteStore::new(&account.dir)?;
         let attachments = AttachmentStore::new(&account.dir)?;
+        let history = HistoryStore::new(&account.dir)?;
         let index = SearchIndex::in_memory()?;
         Ok(Self {
             account,
             store,
             attachments,
+            history,
             index,
         })
     }
@@ -74,6 +81,7 @@ impl VaultSession {
         let account = VaultAccount::unlock(&vault_dir, passphrase, user_salt)?;
         let store = NoteStore::new(&account.dir)?;
         let attachments = AttachmentStore::new(&account.dir)?;
+        let history = HistoryStore::new(&account.dir)?;
         let notes = store.load_all(account.master_key(), false)?;
         let mut index = SearchIndex::in_memory()?;
         index.rebuild(&notes)?;
@@ -81,6 +89,7 @@ impl VaultSession {
             account,
             store,
             attachments,
+            history,
             index,
         })
     }
@@ -112,7 +121,7 @@ impl VaultSession {
         Ok(note)
     }
 
-    /// Updates an existing note, re-encrypts it, and refreshes the search index.
+    /// Updates an existing note, saving an encrypted local history snapshot if changed.
     pub fn update_note(
         &mut self,
         id: Uuid,
@@ -121,10 +130,54 @@ impl VaultSession {
         tags: Option<Vec<String>>,
     ) -> Result<Note> {
         let mut note = self.get_note(id)?;
+        let prev_hash = note.content_hash.clone();
+        let previous = note.clone();
         note.update(title, body, tags);
+        if note.content_hash != prev_hash && (!previous.body.trim().is_empty()) {
+            let _ = self.history.maybe_record(&previous, self.account.master_key(), false);
+        }
         self.store.save(&note, self.account.master_key())?;
         self.index.upsert(&note)?;
         Ok(note)
+    }
+
+    /// Duplicates an active note (preserving folder & tags) with a `(Copy)` title suffix.
+    pub fn duplicate_note(&mut self, id: Uuid) -> Result<Note> {
+        let src = self.get_note(id)?;
+        let new_title = format!("{} (Copy)", src.title.trim());
+        let mut copy = Note::new(new_title, src.body, src.tags);
+        copy.folder = src.folder;
+        copy.refresh_hash();
+        self.store.save(&copy, self.account.master_key())?;
+        self.index.upsert(&copy)?;
+        Ok(copy)
+    }
+
+    /// Lists encrypted local version snapshots for `id` (newest first).
+    pub fn list_note_history(&self, id: Uuid) -> Result<Vec<SnapshotMeta>> {
+        self.history.list(id, self.account.master_key())
+    }
+
+    /// Loads and decrypts a single snapshot for preview.
+    pub fn load_note_snapshot(&self, note_id: Uuid, snapshot_id: &str) -> Result<Note> {
+        self.history.load(note_id, snapshot_id, self.account.master_key())
+    }
+
+    /// Restores a note's title, tags, folder, and body from an earlier encrypted snapshot.
+    pub fn restore_note_snapshot(&mut self, note_id: Uuid, snapshot_id: &str) -> Result<Note> {
+        let current = self.get_note(note_id)?;
+        let snap = self
+            .history
+            .load(note_id, snapshot_id, self.account.master_key())?;
+        // Preserve the current version in history before overwriting so restore itself is undoable.
+        let _ = self.history.maybe_record(&current, self.account.master_key(), true);
+
+        let mut restored = current;
+        restored.folder = snap.folder;
+        restored.update(Some(snap.title), Some(snap.body), Some(snap.tags));
+        self.store.save(&restored, self.account.master_key())?;
+        self.index.upsert(&restored)?;
+        Ok(restored)
     }
 
     /// Pins or unpins a note, re-encrypts it, and refreshes the search index.
@@ -519,5 +572,46 @@ mod tests {
         let found = session.search_notes("Smart View").unwrap();
         assert_eq!(found[0].open_tasks, 1);
         assert!(found[0].has_attachments);
+    }
+
+    #[test]
+    fn v1_2_history_and_duplicate() {
+        let dir = tempdir().unwrap();
+        let mut session =
+            VaultSession::create(dir.path(), "hist@notes.local", "super-secret-pass", None).unwrap();
+
+        let n = session
+            .create_note("Draft", "Original body v1", vec!["ideas".into()])
+            .unwrap();
+        session.set_folder(n.id, Some("Writing".into())).unwrap();
+
+        // Duplicate preserves folder, tags, and body with `(Copy)` suffix.
+        let dup = session.duplicate_note(n.id).unwrap();
+        assert_eq!(dup.title, "Draft (Copy)");
+        assert_eq!(dup.folder.as_deref(), Some("Writing"));
+        assert_eq!(dup.tags, vec!["ideas"]);
+        assert_eq!(dup.body, "Original body v1");
+
+        // Updating a non-empty note saves an encrypted snapshot on disk.
+        session
+            .update_note(n.id, None, Some("Updated body v2".into()), None)
+            .unwrap();
+        let hist = session.list_note_history(n.id).unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].title, "Draft");
+
+        // Ensure snapshot bytes on disk are encrypted (no plaintext leakage).
+        let snap_path = dir
+            .path()
+            .join("history")
+            .join(n.id.to_string())
+            .join(format!("{}.rsnap", hist[0].id));
+        let raw_snap = std::fs::read(snap_path).unwrap();
+        assert!(!String::from_utf8_lossy(&raw_snap).contains("Original body v1"));
+
+        // Restoring rolls back cleanly AND preserves v2 in history.
+        let restored = session.restore_note_snapshot(n.id, &hist[0].id).unwrap();
+        assert_eq!(restored.body, "Original body v1");
+        assert_eq!(session.list_note_history(n.id).unwrap().len(), 2);
     }
 }

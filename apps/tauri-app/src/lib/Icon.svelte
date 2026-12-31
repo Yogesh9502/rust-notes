@@ -31,7 +31,10 @@
     | "settings"
     | "external-link"
     | "arrow-up-circle"
-    | "check-square";
+    | "check-square"
+    | "history"
+    | "smartphone"
+    | "file-code";
 
   let {
     name,
@@ -153,5 +156,16 @@
   {:else if name === "check-square"}
     <rect width="18" height="18" x="3" y="3" rx="2" />
     <path d="m9 12 2 2 4-4" />
+  {:else if name === "history"}
+    <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+    <path d="M3 3v5h5" />
+    <path d="M12 7v5l4 2" />
+  {:else if name === "smartphone"}
+    <rect width="14" height="20" x="5" y="2" rx="2" ry="2" />
+    <path d="M12 18h.01" />
+  {:else if name === "file-code"}
+    <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+    <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+    <path d="m10 13-2 2 2 2M14 17l2-2-2-2" />
   {/if}
 </svg>

@@ -62,6 +62,13 @@
   let newPass = $state("");
   let newSalt = $state("");
 
+  // Device pairing export state
+  let showPairing = $state(false);
+  let pairPin = $state("");
+  let pairBusy = $state(false);
+  let generatedCode = $state("");
+  let pairCopied = $state(false);
+
   $effect(() => {
     if (!tabInitialized) {
       tab = initialTab;
@@ -192,6 +199,43 @@
     copied = true;
     onToast("Cloud folder prefix copied.");
     setTimeout(() => (copied = false), 1500);
+  }
+
+  async function generatePairing() {
+    if (pairPin.trim().length < 6) {
+      error = "Choose a pairing PIN of at least 6 characters.";
+      return;
+    }
+    pairBusy = true;
+    error = "";
+    try {
+      generatedCode = await api.exportPairingCode(pairPin, settings);
+      onToast("Encrypted pairing code ready!");
+    } catch (err) {
+      error = String(err);
+    } finally {
+      pairBusy = false;
+    }
+  }
+
+  async function copyPairing() {
+    if (!generatedCode) return;
+    await navigator.clipboard.writeText(generatedCode);
+    pairCopied = true;
+    onToast("Pairing code copied.");
+    setTimeout(() => (pairCopied = false), 1500);
+  }
+
+  function downloadPairingFile() {
+    if (!generatedCode) return;
+    const blob = new Blob([generatedCode], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "rust-notes-device.rnlink";
+    a.click();
+    URL.revokeObjectURL(url);
+    onToast("Saved rust-notes-device.rnlink");
   }
 
   function platformLabel(p?: string): string {
@@ -396,6 +440,54 @@
               <Icon name="sync" size={14} className={mirroring ? "spin" : ""} />
               {mirroring ? "Mirroring both clouds…" : "Mirror to Both Clouds (Koofr + B2)"}
             </button>
+            <hr class="section-divider" />
+            <button
+              type="button"
+              class="collapse-btn"
+              onclick={() => (showPairing = !showPairing)}
+            >
+              <Icon name="smartphone" size={14} />
+              <span>{showPairing ? "Hide device pairing link" : "Link another device (no re-typing)"}</span>
+            </button>
+            {#if showPairing}
+              <div class="form-stack" style="gap:8px;margin-top:2px;">
+                <p class="rotate-tip">
+                  Packs your Koofr / B2 setup into an <strong>Argon2id + AES-256-GCM</strong> encrypted code so your phone auto-fills everything in one tap.
+                </p>
+                <div style="display:flex;gap:8px;align-items:flex-end;">
+                  <div class="field" style="flex:1;">
+                    <label for="exp-pair-pin">Temporary pairing PIN (6+ chars)</label>
+                    <PasswordInput id="exp-pair-pin" placeholder="e.g. 482910" bind:value={pairPin} />
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-primary"
+                    disabled={pairBusy}
+                    onclick={generatePairing}
+                  >
+                    {pairBusy ? "Encrypting…" : "Generate"}
+                  </button>
+                </div>
+                {#if generatedCode}
+                  <textarea
+                    class="input mono"
+                    rows="2"
+                    readonly
+                    value={generatedCode}
+                  ></textarea>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" class="btn btn-secondary" onclick={copyPairing}>
+                      <Icon name={pairCopied ? "check" : "copy"} size={14} />
+                      {pairCopied ? "Copied" : "Copy Code"}
+                    </button>
+                    <button type="button" class="btn btn-secondary" onclick={downloadPairingFile}>
+                      <Icon name="download" size={14} />
+                      Save .rnlink File
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            {/if}
           </div>
         {:else if tab === "security"}
           {#if cloudPrefix}

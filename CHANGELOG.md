@@ -6,6 +6,14 @@ All notable changes to **Rust Notes** follow [Semantic Versioning](https://semve
 - **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
 - **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
 
+## v1.2.0 — 2026-12-31
+
+### Added
+- **One-Tap Device Pairing (`RNP1:` / `.rnlink`)**: Export your Koofr or Backblaze B2 setup locked with a temporary PIN (Argon2id + AES-256-GCM) under `Settings → Cloud Sync → Link another device`, then auto-fill your phone in one tap on the Cloud Login screen — no manual URLs, buckets, or app passwords to re-type.
+- **Encrypted Local Version History**: Automatic encrypted snapshots (latest 10 per note) with preview & one-tap restore via the **History** button.
+- **Duplicate Note & Standalone HTML Export**: Clone any note with `(Copy)` suffix preserving folder & tags, and export any note as a clean styled `.html` file.
+- **Much Smaller Android APK**: Strips debug symbols and enables `opt-level = "s"` on CI debug APK builds (keeps the same debug signature so existing installs update smoothly).
+
 ## v1.1.0 — 2026-12-31
 
 ### Added
