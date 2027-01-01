@@ -6,6 +6,12 @@ All notable changes to **Rust Notes** follow [Semantic Versioning](https://semve
 - **MINOR** (`1.x.0`) — New features (backwards-compatible with existing cloud vaults)
 - **PATCH** (`1.0.x`) — Bug fixes, UI polish, and performance improvements
 
+## v1.6.2 — 2027-01-01
+
+### Improved
+- **Visible Android Download Folder (`Download/Rust Notes/`)**: APKs now download directly into **`Internal Storage/Download/Rust Notes/`** with immediate `MediaScanner` indexing so every Android File Manager shows them right away — plus an **Open Downloads** button and visible path label inside `Settings → Updates` (and `WRITE_EXTERNAL_STORAGE` `maxSdkVersion=28` for Android 7–9).
+- **Prevented Hidden Android Cache Fallbacks**: Guarded `download_update` in Rust on Android so APKs can never be saved into the inaccessible internal app cache directory.
+
 ## v1.6.1 — 2026-12-31
 
 ### Fixed

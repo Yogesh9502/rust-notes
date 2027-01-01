@@ -132,7 +132,10 @@ jobs:
           if ! grep -q 'REQUEST_INSTALL_PACKAGES' "$MANIFEST"; then
             sed -i 's|<application|<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />\n    <application|' "$MANIFEST"
           fi
-          grep -n 'windowSoftInputMode\|REQUEST_INSTALL_PACKAGES' "$MANIFEST"
+          if ! grep -q 'WRITE_EXTERNAL_STORAGE' "$MANIFEST"; then
+            sed -i 's|<application|<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />\n    <application|' "$MANIFEST"
+          fi
+          grep -n 'windowSoftInputMode\|REQUEST_INSTALL_PACKAGES\|WRITE_EXTERNAL_STORAGE' "$MANIFEST"
       - name: Build Android ARM64 APK (signed release if secrets set, else debug)
         working-directory: apps/tauri-app
         shell: bash

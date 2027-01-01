@@ -276,7 +276,8 @@
           updateResult.download_url,
           updateResult.asset_name,
         );
-        onToast(`Downloading ${updateResult.asset_name} — watch your notifications.`);
+        const folder = window.RustNotesAndroid.getDownloadFolderLabel?.() ?? "Internal Storage/Download/Rust Notes";
+        onToast(`Saving ${updateResult.asset_name} to ${folder}`);
       } catch (err) {
         error = String(err);
       }
@@ -980,7 +981,28 @@
                     Open Releases
                   </button>
                 {/if}
+                {#if appInfo?.platform === "android"}
+                  <button
+                    type="button"
+                    class="btn btn-ghost"
+                    onclick={() => {
+                      if (window.RustNotesAndroid?.openDownloads) {
+                        window.RustNotesAndroid.openDownloads();
+                      } else {
+                        onToast("Open File Manager → Download → Rust Notes");
+                      }
+                    }}
+                  >
+                    <Icon name="folder" size={14} />
+                    Open Downloads
+                  </button>
+                {/if}
               </div>
+              {#if appInfo?.platform === "android" && updateResult.asset_name}
+                <p class="rotate-tip" style="margin:2px 0 0;">
+                  Saves to: <code class="mono">Internal Storage/Download/Rust Notes/{updateResult.asset_name}</code>
+                </p>
+              {/if}
               {#if downloadingUpdate}
                 <div class="dl-progress-wrap" aria-live="polite">
                   <div class="dl-progress-track">

@@ -314,28 +314,36 @@ async fn download_update(
 ) -> Result<DownloadResultDto, String> {
     let safe_name = sanitize_asset_filename(&asset_name)
         .ok_or_else(|| "Unsupported installer filename.".to_string())?;
-    let download_dir = app
-        .path()
-        .download_dir()
-        .or_else(|_| app.path().app_cache_dir())
-        .map_err(err_str)?;
-    let dest = download_dir.join(&safe_name);
-    let app_handle = app.clone();
-    let size_bytes =
-        download_release_asset(&url, DEFAULT_GITHUB_REPO, &dest, APP_VERSION, move |dl, total| {
-            let _ = app_handle.emit(
-                "update-download-progress",
-                DownloadProgressDto {
-                    downloaded_bytes: dl,
-                    total_bytes: total,
-                },
-            );
+    #[cfg(target_os = "android")]
+    {
+        let _ = (app, url, safe_name);
+        return Err("Use Download APK in Settings → Updates (saves to Download/Rust Notes/).".into());
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let download_dir = app
+            .path()
+            .download_dir()
+            .or_else(|_| app.path().app_cache_dir())
+            .map_err(err_str)?;
+        let dest = download_dir.join(&safe_name);
+        let app_handle = app.clone();
+        let size_bytes =
+            download_release_asset(&url, DEFAULT_GITHUB_REPO, &dest, APP_VERSION, move |dl, total| {
+                let _ = app_handle.emit(
+                    "update-download-progress",
+                    DownloadProgressDto {
+                        downloaded_bytes: dl,
+                        total_bytes: total,
+                    },
+                );
+            })
+            .await?;
+        Ok(DownloadResultDto {
+            path: dest.display().to_string(),
+            size_bytes,
         })
-        .await?;
-    Ok(DownloadResultDto {
-        path: dest.display().to_string(),
-        size_bytes,
-    })
+    }
 }
 
 fn validate_downloaded_path(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {

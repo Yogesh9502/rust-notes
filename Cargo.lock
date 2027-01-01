@@ -916,7 +916,7 @@ dependencies = [
 
 [[package]]
 name = "notes-cli"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -929,7 +929,7 @@ dependencies = [
 
 [[package]]
 name = "notes-core"
-version = "1.6.1"
+version = "1.6.2"
 dependencies = [
  "aes-gcm",
  "argon2",

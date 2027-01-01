@@ -8,17 +8,17 @@ Private, encrypted notes app for **Windows** and **Android** — synced with lif
 
 [![Latest Release](https://img.shields.io/github/v/release/Yogesh9502/rust-notes?style=for-the-badge&color=9f4637&label=Latest)](https://github.com/Yogesh9502/rust-notes/releases/latest)
 [![Total Downloads](https://img.shields.io/github/downloads/Yogesh9502/rust-notes/total?style=for-the-badge&color=2a594c)](https://github.com/Yogesh9502/rust-notes/releases)
-[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.1/Rust.Notes_1.6.1_x64-setup.exe)
-[![Android](https://img.shields.io/badge/Android-ARM64%20APK-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.1/Rust-Notes-v1.6.1-android.apk)
+[![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.2/Rust.Notes_1.6.2_x64-setup.exe)
+[![Android](https://img.shields.io/badge/Android-ARM64%20APK-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.2/Rust-Notes-v1.6.2-android.apk)
 
 ---
 
-### Download Latest (`v1.6.1`)
+### Download Latest (`v1.6.2`)
 
 | Platform | Direct Download | Alternative |
 | :--- | :---: | :---: |
-| **Windows (PC)** | [![Download Windows EXE](https://img.shields.io/badge/Download-.exe%20Installer-9f4637?style=flat-square&logo=windows&logoColor=white)](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.1/Rust.Notes_1.6.1_x64-setup.exe) | [`.msi` Installer](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.1/Rust.Notes_1.6.1_x64_en-US.msi) |
-| **Android (Phone)** | [![Download Android APK](https://img.shields.io/badge/Download-.apk%20(12%20MB)-2a594c?style=flat-square&logo=android&logoColor=white)](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.1/Rust-Notes-v1.6.1-android.apk) | [All Releases](https://github.com/Yogesh9502/rust-notes/releases/latest) |
+| **Windows (PC)** | [![Download Windows EXE](https://img.shields.io/badge/Download-.exe%20Installer-9f4637?style=flat-square&logo=windows&logoColor=white)](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.2/Rust.Notes_1.6.2_x64-setup.exe) | [`.msi` Installer](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.2/Rust.Notes_1.6.2_x64_en-US.msi) |
+| **Android (Phone)** | [![Download Android APK](https://img.shields.io/badge/Download-.apk%20(12%20MB)-2a594c?style=flat-square&logo=android&logoColor=white)](https://github.com/Yogesh9502/rust-notes/releases/download/v1.6.2/Rust-Notes-v1.6.2-android.apk) | [All Releases](https://github.com/Yogesh9502/rust-notes/releases/latest) |
 
 <sub>Updates are also checked **automatically inside the app** (`Settings → Updates`).</sub>
 
@@ -49,5 +49,5 @@ Private, encrypted notes app for **Windows** and **Android** — synced with lif
 
 - **No password reset:** Remember your vault passphrase (and secret salt if enabled).
 - **Koofr login:** Use a **WebDAV App Password** from Koofr Preferences, not your regular password.
-- **Upgrading Android from `v1.5.0` → `v1.6.1+`:** Sync notes first, uninstall the old random-key APK once, then install `Rust-Notes-v1.6.1-android.apk`. All future updates install cleanly in-place!
+- **Upgrading Android from `v1.5.0` → `v1.6.2+`:** Sync notes first, uninstall the old random-key APK once, then install `Rust-Notes-v1.6.2-android.apk`. All future updates install cleanly in-place!
 - **Changelog & Guides:** [CHANGELOG.md](CHANGELOG.md) · [Windows & Cloud Setup](docs/SETUP_GUIDE.md) · [Android Install](docs/ANDROID_GUIDE.md)
